@@ -76,6 +76,18 @@ class LoRaInterface:
     def cad(self):
         return self.backend.cad()
 
+    def set_tx_mode(self):
+        fn = getattr(self.backend, "set_tx_mode", None)
+        if callable(fn):
+            return fn()
+        return False
+
+    def set_rx_mode(self):
+        fn = getattr(self.backend, "set_rx_mode", None)
+        if callable(fn):
+            return fn()
+        return False
+
     # Prompt compatibility aliases requested in spec wording.
     def setFrequency(self, freq_hz):
         self.set_frequency(freq_hz)

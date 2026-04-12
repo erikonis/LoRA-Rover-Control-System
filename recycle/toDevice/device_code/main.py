@@ -3,25 +3,24 @@
 
 """Prompt 1 main loop skeleton for multi-role LoRa node firmware."""
 
-from config import LOOP_SLEEP_MS
+from config import LOOP_SLEEP_MS, RADIO_RECEIVE_TIMEOUT_MS
 from runtime_config import get_runtime_config
 from support.logger import get_logger
 from radio.lora_iface import LoRaInterface
 
-from app.controller import ControllerApp
-from app.relay import RelayApp
-from app.rover import RoverApp
-from app.observer import ObserverApp
+from recycle.toDevice.device_code.controller import ControllerApp
+from toDevice.device_code.app.relay import RelayApp
+#from toDevice.device_code.app.endpoint import EndApp
 
 
 def _build_role_app(role_name, radio, logger):
     if role_name == "controller":
         return ControllerApp(radio, logger)
     if role_name == "relay":
-        return RelayApp(radio, logger)
-    if role_name == "rover":
-        return RoverApp(radio, logger)
-    return ObserverApp(radio, logger)
+        return RelayApp(radio, logger, forward=True)
+    if role_name == "observer":
+        return RelayApp(radio, logger, forward=False)
+    return ControllerApp(radio, logger)
 
 
 def _sleep_ms(ms):
@@ -64,7 +63,7 @@ def main():
     while True:
         app.tick()
 
-        incoming = radio.receive_packet(timeout_ms=5)
+        incoming = radio.receive_packet(timeout_ms=RADIO_RECEIVE_TIMEOUT_MS)
         if incoming is not None:
             logger.info("Received a packet.")
             app.on_packet(incoming)

@@ -29,6 +29,14 @@ This repository contains a Python-first firmware scaffold for identical LoRa nod
   - `ROLE:observer`
   - `STATUS`
 
+## Radio and BLE Defaults
+
+- LoRa defaults now follow the lab group plan in `toDevice/device_code/config.py`.
+- Group ID is set to `13` by default, which also drives the base frequency used by all nodes.
+- The controller role supports an optional BLE command bridge when `adafruit_ble` is available on the board.
+- Controller setup initializes BLE and starts advertising immediately; the tick loop then polls the BLE control characteristic for commands.
+- LoRa receive polling uses a longer timeout to match the working lab-style listen loop.
+
 ## Notes
 
 - Controller and relay role apps now include basic operational behavior.
@@ -63,4 +71,3 @@ Execute example:
 ## Hardware Setup Guide
 
 - See [setup_hw_guide.md](setup_hw_guide.md) for step-by-step flashing, deployment, role setup, OTA orchestration, and live monitoring instructions.
-- Use [tools/serial_monitor.py](tools/serial_monitor.py) to watch multi-node serial logs in real time.

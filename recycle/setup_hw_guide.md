@@ -102,9 +102,19 @@ main.main()
 
 Set ROLE, NODE, and BOARD per device by editing the three parse_command lines in each board's code.py.
 
-Controller serial command bridge (new):
+Controller BLE command bridge:
 
-When role is controller, you can type commands on the USB serial console and they are queued without editing files/rebooting.
+When role is controller, use BLE to send commands without editing files or rebooting.
+
+The controller exposes a BLE command bridge using the same STATUS / TARGET / HEARTBEAT / SEND / SEND_LORA command pattern.
+
+At startup, the controller initializes BLE and begins advertising right away; once connected, it stops advertising and reads commands from the BLE control characteristic.
+
+Lab radio defaults:
+
+1. Group ID defaults to 13.
+2. Frequency is derived from the group ID in `toDevice/device_code/config.py`.
+3. LoRa receive polling uses a longer timeout to match the lab-style listen loop.
 
 Supported commands:
 
@@ -112,6 +122,7 @@ Supported commands:
 2. TARGET:<node_id>
 3. HEARTBEAT:ON or HEARTBEAT:OFF
 4. SEND:<command and args> (example: SEND:FORWARD, SEND:SET_SPEED 120)
+5. SEND_LORA:<raw payload text> (transmit immediately over LoRa)
 
 ---
 
@@ -137,13 +148,7 @@ Expected for healthy setup:
 
 ## 7. Monitor Packets and Decisions (Live)
 
-Two-node monitor:
-
-python tools/serial_monitor.py --ports COM5 COM8 --baud 115200 --log logs_two_node.txt
-
-Relay monitor:
-
-python tools/serial_monitor.py --ports COM5 COM8 COM9 --baud 115200 --log logs_relay.txt
+Use the board logs and BLE client output to watch runtime behavior.
 
 What to watch:
 

@@ -123,6 +123,16 @@ class SX1262CircuitPythonBackend:
         except Exception:
             return None
 
+    def _set_rf_switch(self, value):
+        rf = getattr(self, "rf_switch", None)
+        if rf is None:
+            return False
+        try:
+            rf.value = bool(value)
+            return True
+        except Exception:
+            return False
+
     def _try_begin(self, driver):
         begin = getattr(driver, "begin", None)
         if not callable(begin):
@@ -152,7 +162,7 @@ class SX1262CircuitPythonBackend:
         if ctor is None:
             raise RuntimeError("SX1262 CircuitPython driver not found")
 
-        _ = self._setup_rf_switch()
+        self.rf_switch = self._setup_rf_switch()
         sck_pin = self._board_pin("SPI_SCK_PIN")
         mosi_pin = self._board_pin("SPI_MOSI_PIN", avoid={sck_pin})
         miso_pin = self._board_pin("SPI_MISO_PIN", avoid={sck_pin, mosi_pin})
@@ -247,6 +257,12 @@ class SX1262CircuitPythonBackend:
         if out is None:
             return False
         return bool(out)
+
+    def set_tx_mode(self):
+        return self._set_rf_switch(True)
+
+    def set_rx_mode(self):
+        return self._set_rf_switch(False)
 
     def _as_packet_bytes(self, value):
         if isinstance(value, memoryview):
