@@ -72,7 +72,9 @@ RELAY_JITTER_MAX_S = 0.20
 ROUTE_JITTER_MIN_S = 0.02
 ROUTE_JITTER_MAX_S = 0.12
 
-CONTROL_PREFIXES = ("CMD:", "ENDPOINT:", "SERVO:", "CAPS?", "PING")
+CONTROL_PREFIXES = ("CMD:", "ENDPOINT:", "SERVO:", "CAPS?", "PING",
+                     "F", "B", "L", "R", "S", "+", "-",
+                     "FORWARD", "BACKWARD", "LEFT", "RIGHT", "STOP")
 
 ENDPOINT_ACTUATOR        = "pwm_servo"
 ENDPOINT_ENABLE_PWM_SERVO = True
