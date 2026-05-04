@@ -408,6 +408,7 @@ input:focus {
 .mesh-node-id   { font-weight: 700; }
 .mesh-node-meta { color: var(--text-dim); font-size: 10px; text-align: right; }
 .mesh-node-row.stale-row { opacity: 0.4; }
+.mesh-node-row.gone-row  { opacity: 0.25; color: var(--ok); }
 
 /* serial */
 .mesh-send-row { display: flex; gap: 6px; }
