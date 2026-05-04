@@ -422,6 +422,7 @@ let _particleId      = 0;
 
 // SF → link color (green=best, red=worst)
 const STALE_TIMEOUT_MS = 30000;
+const GONE_TIMEOUT_MS  = 60000;  // node removed from graph after 60s unseen
 
 // Combined link quality — lower score = worse link. Uses both RSSI and SNR.
 // RSSI: 0 (≤-120) to 90 (>-30). SNR: 0 (≤-15) to 35 (>20).
@@ -533,12 +534,18 @@ function meshD3Update() {
     const gw = meshNodes.get(meshMyId);
     if (gw) { gw.x = cx; gw.y = cy; gw.fx = cx; gw.fy = cy; gw.vx = 0; gw.vy = 0; }
 
-    // Build links array for D3 (drop stale links, mark stale nodes)
+    // Build links array for D3 (drop stale links, mark stale/gone nodes)
     const nowTs = Date.now();
+    const goneNodes = new Set();
     nodesArr.forEach(n => {
-        n.stale = (nowTs - n.lastSeen) > STALE_TIMEOUT_MS;
-        // Freeze stale non-gateway nodes just outside the outer ring so they don't fly away
-        if (n.stale && n.id !== meshMyId && n.fx == null) {
+        const age = nowTs - n.lastSeen;
+        n.stale = age > STALE_TIMEOUT_MS;
+        n.gone  = age > GONE_TIMEOUT_MS;
+        if (n.gone && n.id !== meshMyId) {
+            goneNodes.add(n.id);
+        }
+        // Freeze stale (but not gone) non-gateway nodes at outer ring
+        if (n.stale && !n.gone && n.id !== meshMyId && n.fx == null) {
             const angle = Math.atan2(n.y - cy, n.x - cx) || Math.random() * Math.PI * 2;
             n.fx = cx + Math.cos(angle) * 310;
             n.fy = cy + Math.sin(angle) * 310;
@@ -553,16 +560,22 @@ function meshD3Update() {
     meshLinks.forEach((link, key) => {
         if ((nowTs - link.lastActive) > STALE_TIMEOUT_MS) return;
         const [aId, bId] = key.split('-').map(Number);
+        if (goneNodes.has(aId) || goneNodes.has(bId)) return;
         const a = meshNodes.get(aId), b = meshNodes.get(bId);
         if (a && a.stale && b && b.stale) return;
         routeLinkKeys.add(key);
-        linksArr.push({ source: aId, target: bId, rssi: link.rssi, sf: link.sf,
-                        hops: link.hops, lastActive: link.lastActive, kind: 'route' });
+        // Fallback: if link has no SNR, try the node's SNR
+        const linkSnr = link.snr != null ? link.snr
+            : (meshNodes.get(aId)?.snr ?? meshNodes.get(bId)?.snr ?? null);
+        linksArr.push({ source: aId, target: bId, rssi: link.rssi, snr: linkSnr,
+                        sf: link.sf, hops: link.hops, lastActive: link.lastActive, kind: 'route' });
     });
     // Add physical adjacency links from topology graph (deduplicated, skip route links)
     const physLinkKeys = new Set();
     meshGraph.forEach((neighbors, srcId) => {
+        if (goneNodes.has(srcId)) return;
         neighbors.forEach((info, nbrId) => {
+            if (goneNodes.has(nbrId)) return;
             if ((nowTs - info.lastActive) > STALE_TIMEOUT_MS) return;
             const key = `${Math.min(srcId, nbrId)}-${Math.max(srcId, nbrId)}`;
             if (routeLinkKeys.has(key) || physLinkKeys.has(key)) return;
@@ -654,9 +667,9 @@ function meshD3Update() {
 
     linkSel.exit().remove();
 
-    // Nodes
+    // Nodes — exclude gone nodes from SVG rendering
     const nodesG   = meshSvgRoot.select('.mesh-nodes');
-    const nodeSel  = nodesG.selectAll('g.mesh-node').data(nodesArr, d => d.id);
+    const nodeSel  = nodesG.selectAll('g.mesh-node').data(activeNodes, d => d.id);
 
     const nodeEnter = nodeSel.enter().append('g').attr('class', 'mesh-node');
 
@@ -751,8 +764,9 @@ function meshD3Update() {
 
     nodeSel.exit().remove();
 
-    // Update simulation
-    meshSim.nodes(nodesArr);
+    // Update simulation — exclude gone nodes
+    const activeNodes = nodesArr.filter(n => !n.gone);
+    meshSim.nodes(activeNodes);
     meshSim.force('link').links(linksArr);
     meshSim.alpha(0.3).restart();
 }
@@ -847,7 +861,8 @@ function meshAddOrUpdate(id, hops, rssi, snr, role) {
         if (role) n.role = role;
     }
 
-    const otherCount = [...meshNodes.keys()].filter(k => k !== meshMyId).length;
+    const now = Date.now();
+    const otherCount = [...meshNodes.values()].filter(n => n.id !== meshMyId && (now - n.lastSeen) <= GONE_TIMEOUT_MS).length;
     document.getElementById('meshNodeCount').innerText = otherCount;
     updateMeshNodeList();
     updateMeshDstSelect();
@@ -863,15 +878,23 @@ function updateMeshNodeList() {
         if (n.id === meshMyId) return;
         const age   = Math.round((now - n.lastSeen) / 1000);
         const stale = (now - n.lastSeen) > STALE_TIMEOUT_MS;
+        const gone  = (now - n.lastSeen) > GONE_TIMEOUT_MS;
         const color = roleColor(n.role);
         const el    = document.createElement('div');
-        el.className = 'mesh-node-row' + (stale ? ' stale-row' : '');
+        el.className = 'mesh-node-row' + (stale ? ' stale-row' : '') + (gone ? ' gone-row' : '');
         const roleLabel = n.role && n.role !== '?' ? ` ${n.role}` : '';
-        const meta = stale
-            ? `- &nbsp;·&nbsp;${age}s ago`
-            : (n.hops === 0 ? `${n.rssi} dBm &nbsp;·&nbsp;${age}s ago` : `${n.hops} hop${n.hops > 1 ? 's' : ''} &nbsp;·&nbsp;${age}s ago`);
+        let meta;
+        if (gone) {
+            meta = `lost &nbsp;·&nbsp;${age}s ago`;
+        } else if (stale) {
+            meta = `- &nbsp;·&nbsp;${age}s ago`;
+        } else if (n.hops === 0) {
+            meta = `${n.rssi} dBm &nbsp;·&nbsp;${age}s ago`;
+        } else {
+            meta = `${n.hops} hop${n.hops > 1 ? 's' : ''} &nbsp;·&nbsp;${age}s ago`;
+        }
         el.innerHTML = `
-            <span class="mesh-node-id" style="color:${color};${stale ? 'opacity:0.4' : ''}">N${n.id}${roleLabel}</span>
+            <span class="mesh-node-id" style="color:${color};${gone ? 'opacity:0.25' : (stale ? 'opacity:0.4' : '')}">N${n.id}${roleLabel}</span>
             <span class="mesh-node-meta">${meta}</span>`;
         list.appendChild(el);
     });
@@ -888,8 +911,10 @@ function updateMeshDstSelect() {
         selfOpt.textContent = `self [N${_serialMyId}]`;
         sel.appendChild(selfOpt);
     }
+    const now = Date.now();
     meshNodes.forEach(n => {
         if (n.id === meshMyId) return;
+        if ((now - n.lastSeen) > GONE_TIMEOUT_MS) return;
         const opt = document.createElement('option');
         opt.value = String(n.id);
         opt.textContent = `N${n.id}`;

@@ -718,7 +718,9 @@ class MeshNetwork:
 
         # Isolated node — stay in ACTIVE mode for fast reconnection.
         # Check _last_neighbor_seen age, not dict emptiness (neighbors linger for 120s until expire()).
-        if now - self._last_neighbor_seen > NEIGHBOR_EXPIRE_S:
+        # Locked-SF mode uses shorter timeout (30s) since there's no SF mismatch risk.
+        isolation_s = 30.0 if _cfg['sf_mode'] != "auto" else NEIGHBOR_EXPIRE_S
+        if now - self._last_neighbor_seen > isolation_s:
             if self._mode != MODE_ACTIVE:
                 self._set_mode(MODE_ACTIVE)
             return
@@ -750,13 +752,12 @@ class MeshNetwork:
             self._last_mode_check = now
             self._check_mode_transition(now)
 
-        # Periodic SF re-scan when isolated: if no neighbor heard for >NEIGHBOR_EXPIRE_S,
-        # re-run CAD sweep to find the network's current SF (it may have changed).
-        # Check _last_neighbor_seen age directly — neighbors dict can have stale entries
-        # that haven't been purged by expire() yet.
-        # Locked mode scans faster (30s) since the target SF is fixed.
+        # Periodic SF re-scan when isolated: if no neighbor heard recently,
+        # re-run CAD sweep to find the network's current SF.
+        # Locked mode: 30s isolation → re-scan every 30s. Auto mode: 120s → 60s.
+        isolation_s = 30.0 if _cfg['sf_mode'] != "auto" else NEIGHBOR_EXPIRE_S
         RECONNECT_SCAN_INTERVAL = 30.0 if _cfg['sf_mode'] != "auto" else 60.0
-        if (now - self._last_neighbor_seen > NEIGHBOR_EXPIRE_S
+        if (now - self._last_neighbor_seen > isolation_s
                 and now >= self._reconnect_scan_at):
             self._reconnect_scan()
             self._reconnect_scan_at = now + RECONNECT_SCAN_INTERVAL
@@ -925,7 +926,10 @@ class MeshNetwork:
             if self.endpoint is not None: self.endpoint.on_data(pkt, self)
         if pkt.dst == self.node_id or pkt.ttl <= 1: return
         if pkt.next_hop == 0:
-            if random.random() > _relay_probability(rssi): return
+            # Topology and SF commands always forward — too important for probabilistic drop
+            payload_str = str(pkt.payload)
+            if not (payload_str.startswith("T:") or payload_str.startswith("SF:")):
+                if random.random() > _relay_probability(rssi): return
             time.sleep(random.uniform(RELAY_JITTER_MIN_S, RELAY_JITTER_MAX_S))
             self.radio.send(self.codec.encode_data(
                 pkt.src, pkt.dst, 0, pkt.mid, pkt.ttl - 1, pkt.payload), use_lbt=True)
