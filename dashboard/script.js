@@ -1887,12 +1887,7 @@ function firmwareSettings(board) {
 }
 
 function validateFirmwareSettings(settings) {
-    if (settings.role !== 'C' && settings.nodeId === settings.controllerId) {
-        throw new Error(
-            `Node ID collision: role ${settings.role} cannot use N${settings.nodeId} because controller_id is also N${settings.controllerId}. ` +
-            `Flash the controller first or select a different node_id for this node.`
-        );
-    }
+    // No restrictions — any role can use any node ID.
 }
 
 function pythonBool(value) {
