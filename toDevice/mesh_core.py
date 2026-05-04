@@ -1006,9 +1006,14 @@ class MeshNetwork:
                         print("RX O from N{0} routes={1}".format(op.src, len(op.routes)))
                 except Exception as e:
                     print("orient decode err: {0}".format(e))
+            # Drop broadcast control payloads on non-endpoint nodes (avoid
+            # actuation commands flooding the network). Endpoint nodes still
+            # process them so SERVO/PING/CAPS? work over broadcast.
             if pkt.dst == 0 and _is_control_payload(pkt.payload):
-                self.notify("MESH_DROP:BROADCAST_CONTROL:{0}:{1}".format(pkt.src, pkt.mid))
-                return
+                if self.endpoint is None:
+                    self.notify("MESH_DROP:BROADCAST_CONTROL:{0}:{1}".format(pkt.src, pkt.mid))
+                    return
+                # Endpoint present — deliver control payload to it below
             self.notify("MESH_RX:{0}|{1}|{2}|{3}|{4}|{5:.1f}|{6}".format(
                 pkt.src, pkt.dst, pkt.mid, pkt.ttl, rssi, snr, pkt.payload))
             if self.endpoint is not None: self.endpoint.on_data(pkt, self)
