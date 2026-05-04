@@ -660,12 +660,14 @@ function meshD3Update() {
         // Node fade only after all links are gone: 0 at 30s, 1 at 2.5min
         n._fade = n._hasLinks ? 0 : Math.max(0, Math.min(1, (age - NODE_FADE_START_MS) / (NODE_FADE_END_MS - NODE_FADE_START_MS)));
         n.stale = n._hasLinks ? (age > STALE_TIMEOUT_MS) : true;
-        // Freeze linkless, non-gone nodes at outer ring
-        if (!n._hasLinks && !n.gone && !n.pinned && n.fx == null) {
+        // Freeze only nodes that PREVIOUSLY had links and lost them.
+        // Brand-new nodes without links are not frozen — they stay where placed.
+        if (!n._hasLinks && !n.gone && !n.pinned && n.fx == null && n._wasLinked) {
             const angle = Math.atan2(n.y - cy, n.x - cx) || Math.random() * Math.PI * 2;
             n.fx = cx + Math.cos(angle) * 310;
             n.fy = cy + Math.sin(angle) * 310;
         }
+        if (n._hasLinks) { n._wasLinked = true; }
         // Unfreeze when links come back — node jumps back into simulation
         if (n._hasLinks && !n.pinned && n.fx != null) {
             n.fx = null; n.fy = null;
@@ -962,7 +964,7 @@ function meshAddOrUpdate(id, hops, rssi, snr, role) {
             id, hops, rssi, snr, msgCount: 1, role: role || '?', stale: false,
             x: cx + Math.cos(angle) * dist,
             y: cy + Math.sin(angle) * dist,
-            vx: 0, vy: 0, lastSeen: Date.now(), _lastDirect: Date.now(), pinned: false
+            vx: 0, vy: 0, lastSeen: Date.now(), _lastDirect: Date.now(), _wasLinked: false, pinned: false
         });
     } else {
         const n = meshNodes.get(id);
