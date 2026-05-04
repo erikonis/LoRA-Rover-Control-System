@@ -200,7 +200,7 @@
 
             <hr class="md-divider" data-label="esp32_serial" style="margin-bottom:12px;">
 
-            <button type="button" class="btn-secondary small" id="serialBtn" onclick="connectSerial()" style="margin-bottom:8px;">connect_serial</button>
+            <button type="button" class="btn-secondary small" id="serialBtn" onclick="serialTabToggle()" style="margin-bottom:8px;">connect_serial</button>
             <div class="mesh-send-row" id="serialSendRow" style="display:none;">
                 <input type="text" id="serialInput" placeholder="send via esp32…"
                        onkeydown="if(event.key==='Enter') sendSerial()">
