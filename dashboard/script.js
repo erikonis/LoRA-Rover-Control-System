@@ -611,8 +611,16 @@ function meshD3Update() {
         if (existing && existing.lastActive >= info.lastActive) return;
         const linkSnr = info.snr != null ? info.snr
             : (meshNodes.get(aId)?.snr ?? meshNodes.get(bId)?.snr ?? null);
+        // Effective age: max of link's own age and each endpoint node's age.
+        // Prevents "ghost" links where a relay reports a node the controller
+        // hasn't directly heard from in a while.
+        const nodeA = meshNodes.get(aId);
+        const nodeB = meshNodes.get(bId);
+        const nodeAAge = nodeA && nodeA.id !== meshMyId ? (nowTs - nodeA.lastSeen) : 0;
+        const nodeBAge = nodeB && nodeB.id !== meshMyId ? (nowTs - nodeB.lastSeen) : 0;
+        const effectiveAge = Math.max(linkAge, nodeAAge, nodeBAge);
         // Link fade: 0=solid, linear 0→1 from LINK_FADE_START_MS to LINK_FADE_END_MS
-        const linkFade = Math.max(0, Math.min(1, (linkAge - LINK_FADE_START_MS) / (LINK_FADE_END_MS - LINK_FADE_START_MS)));
+        const linkFade = Math.max(0, Math.min(1, (effectiveAge - LINK_FADE_START_MS) / (LINK_FADE_END_MS - LINK_FADE_START_MS)));
         linkByKey.set(key, {
             source: aId, target: bId,
             rssi: info.rssi, snr: linkSnr, sf: info.sf,
