@@ -718,11 +718,14 @@ body.resizing-y {
     flex: 1; display: flex; flex-direction: column; overflow: hidden; min-width: 0;
 }
 .control-map-wrap {
-    flex: 1; position: relative; overflow: hidden;
-    background: var(--bg); border-bottom: 1px solid var(--border);
+    flex: 1; position: relative; overflow: auto;
+    background: #0d1117; border-bottom: 1px solid var(--border);
     display: flex; align-items: center; justify-content: center;
+    min-height: 0;
 }
-.control-map-wrap canvas { display: block; }
+.control-map-wrap canvas { display: block; flex-shrink: 0; }
+.control-map-wrap.locked { pointer-events: none; opacity: 0.5; }
+.control-map-wrap.locked .map-overlay { opacity: 1; }
 .map-overlay {
     position: absolute; top: 8px; left: 50%; transform: translateX(-50%);
     font-size: 11px; color: var(--text-muted);

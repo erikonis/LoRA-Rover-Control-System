@@ -267,8 +267,6 @@
 
                 <!-- Direct command buttons -->
                 <div class="control-actions">
-                    <button type="button" class="btn-primary small" onclick="sendRoverCmd('F:500')" style="background:var(--ok)">fwd 500ms</button>
-                    <button type="button" class="btn-primary small" onclick="sendRoverCmd('B:500')">back 500ms</button>
                     <button type="button" class="btn-secondary small" onclick="sendRoverCmd('L')">turn L</button>
                     <button type="button" class="btn-secondary small" onclick="sendRoverCmd('R')">turn R</button>
                     <button type="button" class="btn-danger small" onclick="sendRoverCmd('S')">stop</button>
@@ -277,14 +275,35 @@
                     <button type="button" class="btn-primary small" onclick="sendCurrentBearing()">send bearing</button>
                     <button type="button" class="btn-primary small" onclick="sendCurrentSpeed()">send speed</button>
                 </div>
+
+                <!-- FWD / BACK with time or distance -->
+                <div class="field">
+                    <label>move forward</label>
+                    <div style="display:flex;gap:4px;">
+                        <input type="number" id="fwdAmount" value="500" min="1" style="flex:1;">
+                        <select id="fwdUnit" onchange="_ctlMoveType=this.value" style="width:60px;font-size:11px;">
+                            <option value="time">ms</option>
+                            <option value="dist">px</option>
+                        </select>
+                        <button type="button" class="btn-primary small" onclick="sendFwd()" style="background:var(--ok)">go</button>
+                    </div>
+                </div>
+                <div class="field">
+                    <label>move backward</label>
+                    <div style="display:flex;gap:4px;">
+                        <input type="number" id="backAmount" value="300" min="1" style="flex:1;">
+                        <span style="font-size:10px;color:var(--text-dim);align-self:center;">ms/px</span>
+                        <button type="button" class="btn-primary small" onclick="sendBack()">go</button>
+                    </div>
+                </div>
             </aside>
 
             <!-- right: grid map + waypoints -->
             <main class="control-main">
                 <div class="control-map-wrap">
-                    <canvas id="controlMap" width="500" height="500"></canvas>
+                    <canvas id="controlMap" width="700" height="560"></canvas>
                     <div class="map-overlay" id="mapOverlay">
-                        <span>click to add waypoint</span>
+                        <span>select an endpoint to begin</span>
                     </div>
                 </div>
                 <div class="waypoint-bar">
