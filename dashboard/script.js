@@ -520,12 +520,12 @@ function meshInit() {
         else             return 280 - s * (80/50);           // red → 200–280px
     }
     meshSim = d3.forceSimulation()
-        .force('link', d3.forceLink().id(d => d.id).distance(d => linkDistance(d.rssi, d.snr)).strength(0.32))
-        .force('charge', d3.forceManyBody().strength(-70))
-        .force('collision', d3.forceCollide(36))
-        .force('x', d3.forceX(w / 2).strength(d => d.id === meshMyId ? 0 : 0.018))
-        .force('y', d3.forceY(h / 2).strength(d => d.id === meshMyId ? 0 : 0.018))
-        .alphaDecay(0.16)
+        .force('link', d3.forceLink().id(d => d.id).distance(d => linkDistance(d.rssi, d.snr)).strength(0.5))
+        .force('charge', d3.forceManyBody().strength(d => (d._hasActiveLinks || d.id === meshMyId) ? -120 : 0))
+        .force('collision', d3.forceCollide(40))
+        .force('x', d3.forceX(w / 2).strength(d => (d._hasActiveLinks || d.id === meshMyId) ? 0.02 : 0))
+        .force('y', d3.forceY(h / 2).strength(d => (d._hasActiveLinks || d.id === meshMyId) ? 0.02 : 0))
+        .alphaDecay(0.12)
         .on('tick', meshD3Tick);
 
     meshAnimLoop();
@@ -559,8 +559,8 @@ function meshResize(options = {}) {
         }
         const gw = meshNodes.get(meshMyId);
         if (gw) { gw.x = cx; gw.y = cy; gw.fx = cx; gw.fy = cy; gw.vx = 0; gw.vy = 0; }
-        meshSim.force('x', d3.forceX(cx).strength(d => d.id === meshMyId ? 0 : 0.018));
-        meshSim.force('y', d3.forceY(cy).strength(d => d.id === meshMyId ? 0 : 0.018));
+        meshSim.force('x', d3.forceX(cx).strength(d => (d._hasActiveLinks || d.id === meshMyId) ? 0.02 : 0));
+        meshSim.force('y', d3.forceY(cy).strength(d => (d._hasActiveLinks || d.id === meshMyId) ? 0.02 : 0));
         if (heat) meshSim.alpha(Math.max(meshSim.alpha(), 0.04)).restart();
         else meshD3Tick();
     }
@@ -667,11 +667,13 @@ function meshD3Update() {
         activeLinkNodes.add(s);
         activeLinkNodes.add(t);
     });
+    // Mark which nodes have active links — forces only push through links
+    meshNodes.forEach(n => { n._hasActiveLinks = activeLinkNodes.has(n.id); });
     nodesArr.forEach(n => {
         if (n.id === meshMyId) return;
         const age = nowTs - n.lastSeen;
         n.gone = age > NODE_GONE_TIMEOUT_MS;
-        n.stale = n.gone || !activeLinkNodes.has(n.id);
+        n.stale = n.gone || age > STALE_TIMEOUT_MS;
     });
 
     // Subtle dashed hop-distance rings
@@ -883,8 +885,9 @@ function meshD3Update() {
     meshSim.force('link').links(linksArr);
     if (layoutChanged) {
         meshSim.alpha(Math.max(meshSim.alpha(), 0.14)).restart();
-    } else if (meshSim.alpha() > 0.02) {
-        meshSim.restart();
+    } else {
+        // Data-only update (RSSI/SNR changed) — gentle nudge so link distances update
+        meshSim.alpha(Math.max(meshSim.alpha(), 0.05)).restart();
     }
 }
 
