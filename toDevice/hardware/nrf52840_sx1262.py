@@ -6,18 +6,14 @@ except ImportError:
     def override(func):
         return func
 
-from adafruit_ble import BLERadio
-from adafruit_ble.advertising.standard import Advertisement
-from adafruit_ble.advertising.standard import ProvideServicesAdvertisement
-from hardware.extra.lab import LabService
 from hardware.base import HardwarePlatform
 
 
 class NRF52840SX1262Hardware(HardwarePlatform):
     """Hardware profile mapped from toDevice/code.py."""
 
-    def __init__(self, group_id, node_id):
-        super().__init__(group_id, node_id)
+    def __init__(self, group_id, node_id, freq_base=900.0, freq_step=1.0):
+        super().__init__(group_id, node_id, freq_base=freq_base, freq_step=freq_step)
 
     @property
     @override
@@ -90,6 +86,9 @@ class NRF52840SX1262Hardware(HardwarePlatform):
 
     @override
     def setup_ble(self):
+        from adafruit_ble import BLERadio
+        from adafruit_ble.advertising.standard import Advertisement
+
         self.ble = BLERadio()
         self.ble.name = self.ble_name
         self.advertisement = Advertisement()
@@ -97,6 +96,10 @@ class NRF52840SX1262Hardware(HardwarePlatform):
         return True
 
     def setup_lab_ble(self):
+        from adafruit_ble import BLERadio
+        from adafruit_ble.advertising.standard import ProvideServicesAdvertisement
+        from hardware.extra.lab import LabService
+
         self.ble = BLERadio()
         self.ble.name = self.ble_name + "_LAB"
 

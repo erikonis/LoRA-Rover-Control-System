@@ -1,4 +1,10 @@
-from abc import ABC, abstractmethod
+try:
+    from abc import ABC, abstractmethod
+except ImportError:
+    class ABC:
+        pass
+    def abstractmethod(func):
+        return func
 from enum import Enum
 import sys
 
@@ -109,7 +115,7 @@ class HardwarePlatform(ABC):
         """Initializing leds of the device."""
         return False
     
-    def setup_lora(self, bw=125.0, sf=7, cr=5, useRegulatorLDO=True, tcxoVoltage=1.8, power=22):
+    def setup_lora(self, bw=125.0, sf=7, cr=5, useRegulatorLDO=True, tcxoVoltage=1.8, power=22, debug=False):
         """Initialize SX1262 radio path and switch control. Implemented by default."""
         import busio
         import digitalio
@@ -124,16 +130,29 @@ class HardwarePlatform(ABC):
         self.rf_switch.value = False
 
         self.spi = busio.SPI(self._pins[LoraKeys.SCK.value], self._pins[LoraKeys.MOSI.value], self._pins[LoraKeys.MISO.value])
-        self.lora = SX1262(
-            self.spi,
-            self._pins[LoraKeys.SCK.value],
-            self._pins[LoraKeys.MOSI.value], #mosi
-            self._pins[LoraKeys.MISO.value], #miso
-            self._pins[LoraKeys.NSS.value], #nss
-            self._pins[LoraKeys.DIO1.value], #dio1
-            self._pins[LoraKeys.RST.value], #rst
-            self._pins[LoraKeys.BUSY.value], #busy
-        )
+        try:
+            self.lora = SX1262(
+                self.spi,
+                self._pins[LoraKeys.SCK.value],
+                self._pins[LoraKeys.MOSI.value],
+                self._pins[LoraKeys.MISO.value],
+                self._pins[LoraKeys.NSS.value],
+                self._pins[LoraKeys.DIO1.value],
+                self._pins[LoraKeys.RST.value],
+                self._pins[LoraKeys.BUSY.value],
+                rf_sw=self.rf_switch,
+            )
+        except TypeError:
+            self.lora = SX1262(
+                self.spi,
+                self._pins[LoraKeys.SCK.value],
+                self._pins[LoraKeys.MOSI.value],
+                self._pins[LoraKeys.MISO.value],
+                self._pins[LoraKeys.NSS.value],
+                self._pins[LoraKeys.DIO1.value],
+                self._pins[LoraKeys.RST.value],
+                self._pins[LoraKeys.BUSY.value],
+            )
         self.lora.begin(
             freq=self.frequency_mhz,
             bw=bw,
@@ -142,7 +161,11 @@ class HardwarePlatform(ABC):
             useRegulatorLDO=useRegulatorLDO,
             tcxoVoltage=tcxoVoltage,
             power=power,
+            debug=debug,
         )
+        if hasattr(self.lora, "recv_start"):
+            self.lora.recv_start()
+        print("lora ok  {0} MHz  SF{1}".format(self.frequency_mhz, sf))
         return True
 
     def setup_imu(self):
@@ -156,6 +179,11 @@ class HardwarePlatform(ABC):
     def setup_ble(self):
         """Initialize BLE operations."""
         return False
+
+    def build_endpoint_capabilities(self, runtime_config):
+        """Return hardware-backed endpoint capabilities for this board."""
+        _ = runtime_config
+        return {}
 
 # ====== COMMUNICATION ========
 
@@ -173,29 +201,39 @@ class HardwarePlatform(ABC):
         """Send UTF-8 text over LoRa."""
         if self.lora is None:
             return False
-        self.set_radio_tx_mode()
         try:
+            self.set_radio_tx_mode()
             self.lora.send(str(text).encode("utf-8"))
             print(f"\n[TX] Sending: {text} @ {self.frequency_mhz} MHz")
             print("> ", end="")
             return True
         finally:
             self.set_radio_rx_mode()
+            if hasattr(self.lora, "recv_start"):
+                self.lora.recv_start()
+
+    def lora_send(self, text):
+        """Backward-compatible alias used by older lab scripts."""
+        return self.send_lora_text(text)
 
     def receive_lora(self, timeout_ms=300):
         """Receive a LoRa packet if available, else None."""
         if self.lora is None:
             return None
-        result = self.lora.recv(timeout_en=True, timeout_ms=int(timeout_ms))
-        if result and isinstance(result, tuple) and len(result) == 2:
-            data, _status = result
-            try: msg = data.decode("utf-8") 
-            except: msg = str(data)
-            finally: 
-                print(f"\n[RX] {msg} | RSSI: {self.lora.getRSSI()} dBm | SNR: {self.lora.getSNR()} dB")
-                print("> ", end="")
-            return msg
-        return None
+        try:
+            result = self.lora.recv(timeout_en=True, timeout_ms=int(timeout_ms))
+            if result and isinstance(result, tuple) and len(result) == 2:
+                data, _status = result
+                try: msg = data.decode("utf-8")
+                except: msg = str(data)
+                finally:
+                    print(f"\n[RX] {msg} | RSSI: {self.lora.getRSSI()} dBm | SNR: {self.lora.getSNR()} dB")
+                    print("> ", end="")
+                return msg
+            return None
+        finally:
+            if hasattr(self.lora, "recv_start"):
+                self.lora.recv_start()
     
     def read_serial_line(self):
         """Read a line from supervisor serial input when available, else None."""
