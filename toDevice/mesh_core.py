@@ -16,8 +16,9 @@ ROLE       = "R"
 ALLOW_EXTERNAL_COMMANDS = (ROLE == "C")
 CONTROLLER_ID  = 1            # node ID of the controller/gateway that aggregates topology
 REPORT_TOPOLOGY = True        # patched by flash tool; runtime value in _cfg['report_topo']
+SF_AUTO_ENABLED = False        # FROZEN: future auto-SF code is disabled in this build
 SF_SCAN_TIMEOUT_S = 8.0       # seconds to listen at each SF during boot scan
-SF_SCAN_ENABLED = True         # CAD-based scan takes <3s, fast and reliable
+SF_SCAN_ENABLED = False        # FROZEN: no SF scan/sweep while the network is SF7-only
 
 FREQ_BASE_MHZ   = 900.0
 FREQ_STEP_MHZ   = 1.0
@@ -56,6 +57,7 @@ ROUTE_AD_INTERVAL_S = 30.0
 EXPIRE_INTERVAL_S = 30.0
 NEIGHBOR_EXPIRE_S = 120.0
 ROUTE_EXPIRE_S    = 90.0
+TOPOLOGY_EXPIRE_S = 30.0
 
 CACHE_SIZE    = 60
 DTN_TTL_S     = 30.0
@@ -99,9 +101,12 @@ MODE_INTERVALS = {
     MODE_BOOT:   (5,   5,   5),      # (hello_s, route_s, topo_s)
     MODE_ACTIVE: (10,  10,  10),
     MODE_NORMAL: (10,  30,  30),
-    MODE_QUIET:  (30,  120, 120),
+    MODE_QUIET:  (20,  30,  20),
 }
 
+MGMT_TX_GAP_S      = 0.75  # minimum gap between periodic H/R/T packets
+ROUTE_TX_OFFSET_S  = 1.0   # stagger route ads after hello
+TOPO_TX_OFFSET_S   = 2.0   # stagger topology after hello/route
 BOOT_DURATION      = 60    # seconds in BOOT before transitioning to NORMAL
 STABLE_CHECKS      = 4     # consecutive stable checks before downgrading mode
 RSSI_CHANGE_THRESH = 6     # dB change that counts as a topology change
@@ -475,14 +480,16 @@ class MeshNetwork:
         self.dtn = DtnQueue(max_items=DTN_QUEUE_MAX, ttl_s=DTN_TTL_S, retry_s=DTN_RETRY_S)
         self.data_cache  = DedupCache(CACHE_SIZE)
         self.route_cache = DedupCache(CACHE_SIZE)
-        self.topo_tracker = TopologyTracker(cache_size=CACHE_SIZE, expire_s=ROUTE_EXPIRE_S * 2)
+        self.topo_tracker = TopologyTracker(cache_size=CACHE_SIZE, expire_s=TOPOLOGY_EXPIRE_S)
         self.msg_id = 0; self.route_mid = 0
         now = time.monotonic()
         h, r, t = MODE_INTERVALS[MODE_BOOT]
         self._last_hello  = now - h
-        self._last_route  = now - r
-        self._last_topo   = now - t
+        self._last_route  = now - r + ROUTE_TX_OFFSET_S
+        self._last_topo   = now - t + TOPO_TX_OFFSET_S
         self._last_expire = now
+        self._last_mgmt_tx = now - MGMT_TX_GAP_S
+        self._topo_urgent = False
         # Adaptive mode state
         self._mode = MODE_BOOT
         self._boot_start = now
@@ -502,6 +509,13 @@ class MeshNetwork:
 
     def scan_for_network(self):
         """CAD-based fast SF scan. Returns True if existing network found."""
+        if not SF_AUTO_ENABLED or _cfg['sf_mode'] != "auto":
+            self.radio.set_sf(LORA_SF)
+            self._current_sf = LORA_SF
+            _cfg['network_sf'] = LORA_SF
+            print("SCAN: SF7-only mode, skipping SF sweep")
+            return False
+
         if not SF_SCAN_ENABLED:
             print("SCAN: disabled, staying at SF{0}".format(LORA_SF))
             return False
@@ -558,7 +572,7 @@ class MeshNetwork:
                 pkt = self.codec.decode(raw)
                 if isinstance(pkt, HelloPacket) and pkt.src != self.node_id:
                     net_sf = getattr(pkt, 'sf', 7)
-                    if net_sf != sf:
+                    if SF_AUTO_ENABLED and _cfg['sf_mode'] == "auto" and net_sf != sf:
                         self.radio.set_sf(net_sf)
                         self._current_sf = net_sf
                     print("SCAN: found N{0} SF{1}".format(pkt.src, net_sf))
@@ -571,15 +585,11 @@ class MeshNetwork:
         Called periodically when no neighbors are visible.
         In locked mode, only checks the locked SF (fast). In auto mode, sweeps all SFs.
         """
-        if _cfg['sf_mode'] != "auto":
-            # Locked mode — just check the locked SF
-            target = _cfg['network_sf']
-            print("RECONNECT: isolated, checking locked SF{0}...".format(target))
-            self.radio.set_sf(target)
-            if self._listen_for_hello(target, SF_SCAN_TIMEOUT_S):
-                return True
-            self.radio.set_sf(self._current_sf)
-            print("RECONNECT: nothing at SF{0}".format(target))
+        if not SF_AUTO_ENABLED or _cfg['sf_mode'] != "auto":
+            self.radio.set_sf(LORA_SF)
+            self._current_sf = LORA_SF
+            _cfg['network_sf'] = LORA_SF
+            print("RECONNECT: SF7-only mode, no SF scan")
             return False
 
         print("RECONNECT: isolated, re-scanning SF7→12...")
@@ -611,19 +621,39 @@ class MeshNetwork:
     def send_hello(self, role=None):
         r = role or "?"
         sf = getattr(self, '_current_sf', LORA_SF)
-        self.radio.send(self.codec.encode_hello(self.node_id, r, sf))
-        log_event("TX_H", "N{0}|{1}|SF{2}".format(self.node_id, r, sf))
+        ok = self.radio.send(self.codec.encode_hello(self.node_id, r, sf))
+        if ok:
+            log_event("TX_H", "N{0}|{1}|SF{2}".format(self.node_id, r, sf))
+        else:
+            log_event("TX_FAIL", "H N{0}|{1}|SF{2}".format(self.node_id, r, sf))
+        return ok
 
     def send_route_ad(self):
         self.route_mid = (self.route_mid + 1) & 0xFF
-        self.radio.send(self.codec.encode_route_ad(
+        ok = self.radio.send(self.codec.encode_route_ad(
             self.node_id, self.node_id, self.route_mid, 0))
-        print("TX R mid={0}".format(self.route_mid))
+        if ok:
+            print("TX R mid={0}".format(self.route_mid))
+        else:
+            print("TX_FAIL R mid={0}".format(self.route_mid))
+        return ok
+
+    def _next_hop_for(self, dst):
+        dst = int(dst)
+        nh = self.routes.next_hop(dst)
+        if nh is not None:
+            return nh
+        if self.neighbors.has(dst):
+            return dst
+        nh = self.topo_tracker.next_hop(self.node_id, dst, self.neighbors.snapshot().keys())
+        if nh is not None:
+            print("TOPO_ROUTE dst=N{0} via=N{1}".format(dst, nh))
+        return nh
 
     def send_data(self, dst, payload, allow_dtn=True, use_lbt=True):
         self.msg_id = (self.msg_id + 1) & 0xFF
         self.data_cache.mark((self.node_id, self.msg_id))
-        next_hop = 0 if int(dst) == 0 else self.routes.next_hop(dst)
+        next_hop = 0 if int(dst) == 0 else self._next_hop_for(dst)
         pkt = DataPacket(self.node_id, int(dst), next_hop or 0,
                          self.msg_id, TTL_DEFAULT, payload)
         if int(dst) != 0 and next_hop is None:
@@ -641,19 +671,30 @@ class MeshNetwork:
         if ok:
             self.notify("MESH_TX:{0}|{1}|{2}|{3}|{4}|{5}".format(
                 pkt.src, pkt.dst, pkt.next_hop, pkt.mid, pkt.ttl, pkt.payload))
-            log_event("TX_D", "N{0}→N{1} mid={2} '{3}'".format(
-                pkt.src, pkt.dst, pkt.mid, pkt.payload))
+            if pkt.next_hop and pkt.next_hop != pkt.dst:
+                hop = "→N{0}→".format(pkt.next_hop)
+            else:
+                hop = "→"
+            log_event("TX_D", "N{0}{1}N{2} mid={3} '{4}'".format(
+                pkt.src, hop, pkt.dst, pkt.mid, pkt.payload))
         return ok
 
     # ── topology / orientation ──────────────────────────────────────────────
 
     def send_topology_report(self):
         """Broadcast T payload so all nodes (including controller) see the topology."""
-        if not _cfg['report_topo']: return
+        if not _cfg['report_topo']: return False
         self._topo_seq = (self._topo_seq + 1) & 0xFF
-        payload = self.codec.encode_topology(self.node_id, self._topo_seq,
-                                              self.neighbors.snapshot())
-        self.send_data(0, payload, allow_dtn=False)
+        neighbors = self.neighbors.snapshot()
+        payload = self.codec.encode_topology(self.node_id, self._topo_seq, neighbors)
+        # Topology is already staggered by the scheduler. Do not run it through
+        # CAD/LBT because false busy readings can suppress every report silently.
+        ok = self.send_data(0, payload, allow_dtn=False, use_lbt=False)
+        if ok:
+            print("TX T seq={0} nbrs={1}".format(self._topo_seq, len(neighbors)))
+        else:
+            print("TX_FAIL T seq={0} nbrs={1}".format(self._topo_seq, len(neighbors)))
+        return ok
 
     def send_orientation(self, dst):
         """Send O payload to a newly discovered node with our route table."""
@@ -681,9 +722,24 @@ class MeshNetwork:
         h, r, t = MODE_INTERVALS[mode]
         now = time.monotonic()
         self._last_hello = now - h
-        self._last_route = now - r
-        self._last_topo  = now - t
+        self._last_route = now - r + ROUTE_TX_OFFSET_S
+        self._last_topo  = now - t + TOPO_TX_OFFSET_S
         log_event("MODE", "{0}→{1}".format(old, self._mode_name()))
+
+    def _topo_interval(self):
+        _, _, t_int = MODE_INTERVALS[self._mode]
+        return _cfg['topo_interval'] if _cfg['topo_interval'] > 0 else t_int
+
+    def _schedule_topology_report(self, now=None, delay_s=None):
+        if now is None: now = time.monotonic()
+        if delay_s is None:
+            delay_s = TOPO_TX_OFFSET_S + random.uniform(0.0, 0.75)
+        topo_int = self._topo_interval()
+        current_due = self._last_topo + topo_int
+        requested_due = float(now) + float(delay_s)
+        if requested_due < current_due:
+            self._last_topo = requested_due - topo_int
+        self._topo_urgent = True
 
     def set_sf(self, sf_or_auto):
         """Public: apply SF change locally, then broadcast to network.
@@ -752,24 +808,35 @@ class MeshNetwork:
             self._last_mode_check = now
             self._check_mode_transition(now)
 
-        # Periodic SF re-scan when isolated: if no neighbor heard recently,
-        # re-run CAD sweep to find the network's current SF.
-        # Locked mode: 30s isolation → re-scan every 30s. Auto mode: 120s → 60s.
-        isolation_s = 30.0 if _cfg['sf_mode'] != "auto" else NEIGHBOR_EXPIRE_S
-        RECONNECT_SCAN_INTERVAL = 30.0 if _cfg['sf_mode'] != "auto" else 60.0
-        if (now - self._last_neighbor_seen > isolation_s
-                and now >= self._reconnect_scan_at):
-            self._reconnect_scan()
-            self._reconnect_scan_at = now + RECONNECT_SCAN_INTERVAL
+        # SF re-scan is disabled while the network is frozen to SF7.
+        # Keep the auto-SF code path behind sf_mode == "auto" for future work.
+        if SF_AUTO_ENABLED and _cfg['sf_mode'] == "auto":
+            if (now - self._last_neighbor_seen > NEIGHBOR_EXPIRE_S
+                    and now >= self._reconnect_scan_at):
+                self._reconnect_scan()
+                self._reconnect_scan_at = now + 60.0
 
-        if now - self._last_hello >= h_int:
-            self._last_hello = now; self.send_hello(role=self.role)
-        if now - self._last_route >= r_int:
-            self._last_route = now; self.send_route_ad()
-        if now - self._last_topo >= topo_int:
-            self._last_topo = now; self.send_topology_report()
+        if now - self._last_mgmt_tx >= MGMT_TX_GAP_S:
+            if self._topo_urgent and now - self._last_topo >= topo_int:
+                self._last_topo = now
+                self._last_mgmt_tx = now
+                self._topo_urgent = False
+                self.send_topology_report()
+            elif now - self._last_hello >= h_int:
+                self._last_hello = now
+                self._last_mgmt_tx = now
+                self.send_hello(role=self.role)
+            elif now - self._last_route >= r_int:
+                self._last_route = now
+                self._last_mgmt_tx = now
+                self.send_route_ad()
+            elif now - self._last_topo >= topo_int:
+                self._last_topo = now
+                self._last_mgmt_tx = now
+                self._topo_urgent = False
+                self.send_topology_report()
         # Adaptive SF — periodic downgrade check
-        if _cfg['sf_mode'] == "auto" and sf_check_down(self.neighbors._items, now):
+        if SF_AUTO_ENABLED and _cfg['sf_mode'] == "auto" and sf_check_down(self.neighbors._items, now):
             self._apply_sf_change(broadcast=True)
         if now - self._last_expire >= EXPIRE_INTERVAL_S:
             self._last_expire = now
@@ -778,6 +845,11 @@ class MeshNetwork:
             dead_topo = self.topo_tracker.expire(now)
             if dead_nb: print("expired nb: {0}".format(dead_nb))
             if dead_rt: print("expired rt: {0}".format(dead_rt))
+            if dead_nb:
+                self._set_mode(MODE_ACTIVE)
+                self._last_topo = now
+                self._last_mgmt_tx = now
+                self.send_topology_report()
             for nid in dead_topo:
                 self.notify("MESH_NODE_REMOVE:{0}".format(nid))
             if dead_topo: print("expired topo: {0}".format(dead_topo))
@@ -803,21 +875,34 @@ class MeshNetwork:
         if pkt.src == self.node_id: return
         rssi = self.radio.rssi(); snr = self.radio.snr()
         self._last_neighbor_seen = time.monotonic()
-        is_new = not self.neighbors.has(pkt.src)
-        self.neighbors.update(pkt.src, rssi=rssi, snr=snr, role=pkt.role, now_s=time.monotonic())
+        now = time.monotonic()
+        prev = self.neighbors.get(pkt.src)
+        is_new = prev is None
+        topology_changed = (
+            is_new or
+            (prev.get("role", "?") != pkt.role if prev else False) or
+            (abs(int(rssi) - int(prev.get("rssi", rssi))) > RSSI_CHANGE_THRESH if prev else False)
+        )
+        wakes_controller = (pkt.role == "C" or pkt.src == CONTROLLER_ID)
+        should_orient = is_new or (wakes_controller and self._mode == MODE_QUIET)
+        self.neighbors.update(pkt.src, rssi=rssi, snr=snr, role=pkt.role, now_s=now)
         # Direct neighbor = 1 hop away; install route immediately so WELCOME can reach them
-        self.routes.update(pkt.src, pkt.src, 0, link_rssi=rssi, now_s=time.monotonic())
+        self.routes.update(pkt.src, pkt.src, 0, link_rssi=rssi, now_s=now)
         self.notify("MESH_NB:{0}|{1}|{2:.1f}|{3}".format(pkt.src, rssi, snr, pkt.role))
         log_event("RX_H", "N{0}|{1}|rssi={2} snr={3:.0f}".format(pkt.src, pkt.role, rssi, snr))
-        if is_new:
+        if topology_changed:
+            self._schedule_topology_report(now, delay_s=TOPO_TX_OFFSET_S + random.uniform(0.0, 1.0))
+        if should_orient:
+            if not is_new:
+                self._set_mode(MODE_ACTIVE)
             self.send_data(pkt.src, "WELCOME:{0}".format(self.role), allow_dtn=False)
             print("TX WELCOME to N{0}".format(pkt.src))
             # Orient the new node about our known network
             self.send_orientation(pkt.src)
-            # Report topology immediately on discovery
-            self.send_topology_report()
+            # Report topology shortly after WELCOME/O instead of in the same burst.
+            self._schedule_topology_report(now, delay_s=TOPO_TX_OFFSET_S + random.uniform(0.0, 1.0))
         # Adaptive SF check — escalate immediately if needed
-        if _cfg['sf_mode'] == "auto" and sf_check_up(self.neighbors._items):
+        if SF_AUTO_ENABLED and _cfg['sf_mode'] == "auto" and sf_check_up(self.neighbors._items):
             self._apply_sf_change(broadcast=True)
 
     def _on_route(self, pkt):
@@ -884,7 +969,8 @@ class MeshNetwork:
                         print("TOPO: bad interval")
             elif payload_str.startswith("SF:"):
                 # FROZEN: SF7-only, ignore all SF commands
-                print("SF: frozen — ignoring over-the-air SF command")
+                print("SF: frozen — dropping over-the-air SF command")
+                return
             elif payload_str.startswith("MODE:"):
                 val = payload_str[5:]
                 if val == "QUIET":   self._set_mode(MODE_QUIET)
@@ -900,7 +986,9 @@ class MeshNetwork:
                     # Push full edge list (BLE path + serial path)
                     edges = self.topo_tracker.edges()
                     parts = ["{0},{1},{2},{3:.1f}".format(a, b, r, s) for a, b, r, s in edges]
-                    self.notify("MESH_TOPOLOGY:" + ";".join(parts))
+                    topo_line = "MESH_TOPOLOGY:" + (";".join(parts) if parts else "none")
+                    self.notify(topo_line)
+                    print(topo_line)
                     # Also print each edge so serial-connected dashboards can parse
                     for a, b, r, s in edges:
                         print("TOPO_EDGE:N{0}-N{1}|RSSI:{2}|SNR:{3:.1f}".format(a, b, r, s))
@@ -926,23 +1014,32 @@ class MeshNetwork:
             if self.endpoint is not None: self.endpoint.on_data(pkt, self)
         if pkt.dst == self.node_id or pkt.ttl <= 1: return
         if pkt.next_hop == 0:
-            # Topology and SF commands always forward — too important for probabilistic drop
+            # Topology reports always forward. SF commands are frozen and dropped above.
             payload_str = str(pkt.payload)
-            if not (payload_str.startswith("T:") or payload_str.startswith("SF:")):
+            if not payload_str.startswith("T:"):
                 if random.random() > _relay_probability(rssi): return
             time.sleep(random.uniform(RELAY_JITTER_MIN_S, RELAY_JITTER_MAX_S))
             self.radio.send(self.codec.encode_data(
                 pkt.src, pkt.dst, 0, pkt.mid, pkt.ttl - 1, pkt.payload), use_lbt=True)
             return
         if pkt.next_hop != self.node_id: return
-        next_hop = self.routes.next_hop(pkt.dst)
+        next_hop = self._next_hop_for(pkt.dst)
         if next_hop is None:
             if not _is_control_payload(pkt.payload):
                 pkt.ttl -= 1; self.dtn.enqueue(pkt, time.monotonic())
+                print("DTN relay queue dst=N{0} mid={1}".format(pkt.dst, pkt.mid))
+            else:
+                print("DROP relay no route dst=N{0} mid={1} control".format(pkt.dst, pkt.mid))
             return
         time.sleep(random.uniform(RELAY_JITTER_MIN_S, RELAY_JITTER_MAX_S))
-        self.radio.send(self.codec.encode_data(
+        ok = self.radio.send(self.codec.encode_data(
             pkt.src, pkt.dst, next_hop, pkt.mid, pkt.ttl - 1, pkt.payload), use_lbt=True)
+        if ok:
+            print("FWD D N{0}→N{1}→N{2} mid={3} ttl={4}".format(
+                pkt.src, next_hop, pkt.dst, pkt.mid, pkt.ttl - 1))
+        else:
+            print("FWD_FAIL D N{0}→N{1}→N{2} mid={3}".format(
+                pkt.src, next_hop, pkt.dst, pkt.mid))
 
 def _relay_probability(rssi):
     if rssi > -60: return 0.40
@@ -1093,6 +1190,34 @@ class TopologyTracker:
                         rssi, snr = int(val), 0.0
                     result.append((key[0], key[1], rssi, snr))
         return result
+
+    def next_hop(self, src, dst, direct_neighbors):
+        """Return first hop from src to dst using fresh topology edges."""
+        src = int(src); dst = int(dst)
+        if src == dst: return None
+        graph = {}
+        def add_edge(a, b):
+            a = int(a); b = int(b)
+            graph.setdefault(a, set()).add(b)
+            graph.setdefault(b, set()).add(a)
+        for a, b, _r, _s in self.edges():
+            add_edge(a, b)
+        for nid in direct_neighbors:
+            add_edge(src, nid)
+        if src not in graph or dst not in graph:
+            return None
+        queue = [(src, None)]
+        seen = set([src])
+        while queue:
+            node, first_hop = queue.pop(0)
+            for nbr in sorted(graph.get(node, [])):
+                if nbr in seen: continue
+                hop = nbr if node == src else first_hop
+                if nbr == dst:
+                    return hop
+                seen.add(nbr)
+                queue.append((nbr, hop))
+        return None
 
     def known_nodes(self):
         return sorted(self._known)
@@ -1389,11 +1514,20 @@ class NRF52840SX1262Hardware(HardwarePlatform):
         return True
 
     def setup_leds(self):
-        import board
-        import digitalio
-        self.led = digitalio.DigitalInOut(board.LED_BLUE)
-        self.led.direction = digitalio.Direction.OUTPUT
-        self.led.value = True
+        try:
+            import board
+            import digitalio
+            led_pin = getattr(board, "LED_BLUE", None) or getattr(board, "LED", None)
+            if led_pin is None:
+                return False
+            self.led = digitalio.DigitalInOut(led_pin)
+            self.led.direction = digitalio.Direction.OUTPUT
+            self.led.value = True
+            return True
+        except Exception as e:
+            print("led unavailable: {0}".format(e))
+            self.led = None
+            return False
 
     def blink(self, times=1, on_s=0.05, off_s=0.05):
         if self.led is None: return False

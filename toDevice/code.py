@@ -65,7 +65,7 @@ def handle_command(command, mesh):
     if command == "TOPOLOGY":
         edges = mesh.topo_tracker.edges()
         if edges:
-            parts = ["{0},{1},{2}".format(a, b, r) for a, b, r in edges]
+            parts = ["{0},{1},{2},{3:.1f}".format(a, b, r, s) for a, b, r, s in edges]
             mesh.notify("MESH_TOPOLOGY:" + ";".join(parts))
         else:
             mesh.notify("MESH_TOPOLOGY:none")
@@ -116,8 +116,8 @@ def handle_local_command(command, mesh, endpoint):
     if text == "TOPOLOGY":
         edges = mesh.topo_tracker.edges()
         if not edges: print("TOPOLOGY:none"); return
-        for a, b, r in edges:
-            print("TOPO_EDGE:N{0}-N{1}|RSSI:{2}".format(a, b, r))
+        for a, b, r, s in edges:
+            print("TOPO_EDGE:N{0}-N{1}|RSSI:{2}|SNR:{3:.1f}".format(a, b, r, s))
         return
     if ALLOW_EXTERNAL_COMMANDS:
         handle_command(text, mesh); return

@@ -58,7 +58,7 @@ function setTab(id) {
     const btn = document.querySelector(`button[onclick="setTab('${id}')"]`);
     if (btn) btn.classList.add('active');
 
-    if (id === 'mesh') setTimeout(meshResize, 50);
+    if (id === 'mesh') setTimeout(() => meshResize({ recenter: true, heat: false }), 50);
 }
 
 // =============================================
@@ -254,9 +254,14 @@ function handleControlData(e) {
 // ── Topology graph handlers ─────────────────────────────────────────────────
 
 function handleMeshTopology(data) {
-    if (data === 'none') return;
     const now = Date.now();
-    const edges = data.split(';');
+    meshGraph.clear();
+    if (data === 'none') {
+        meshD3Update();
+        addMeshLog('topology: 0 edges', 'rt');
+        return;
+    }
+    const edges = data.split(';').filter(Boolean);
     for (const edge of edges) {
         const parts = edge.split(',').map(Number);
         const a = parts[0], b = parts[1], rssi = parts[2], snr = parts[3] ?? null;
@@ -325,7 +330,11 @@ function handleMeshRoute(data) {
             vx: 0, vy: 0, lastSeen: Date.now()
         });
     } else {
-        meshNodes.get(destId).hops = hopsNum;
+        const n = meshNodes.get(destId);
+        n.hops = hopsNum;
+        n.lastSeen = Date.now();
+        n.stale = false;
+        n.gone = false;
     }
 
     // Ensure relay (nh) node exists if not gateway
@@ -341,11 +350,16 @@ function handleMeshRoute(data) {
         } else {
             const n = meshNodes.get(nhId);
             if (hopsNum - 1 < (n.hops || 99)) n.hops = hopsNum - 1;
+            n.lastSeen = Date.now();
+            n.stale = false;
+            n.gone = false;
         }
     }
 
-    // Draw last-hop link: dest <-> nh (or dest <-> gateway when hops=1)
-    const lkA = Math.min(destId, nhId), lkB = Math.max(destId, nhId);
+    // Direct route ads have dest == next_hop. Draw local <-> dest, never dest <-> dest.
+    const linkAId = destId === nhId ? meshMyId : destId;
+    const linkBId = destId === nhId ? destId : nhId;
+    const lkA = Math.min(linkAId, linkBId), lkB = Math.max(linkAId, linkBId);
     const existing = meshLinks.get(`${lkA}-${lkB}`);
     meshLinks.set(`${lkA}-${lkB}`, {
         rssi: existing ? existing.rssi : 0,
@@ -419,10 +433,14 @@ let selectedDst      = 0;
 let _serialPort      = null;
 let _serialWriter    = null;
 let _particleId      = 0;
+let _meshLayoutSignature = '';
+let _meshLastSize = { w: 0, h: 0 };
 
 // SF → link color (green=best, red=worst)
-const STALE_TIMEOUT_MS = 30000;
-const GONE_TIMEOUT_MS  = 60000;  // node removed from graph after 60s unseen
+const STALE_TIMEOUT_MS = 12000;
+const NODE_GONE_TIMEOUT_MS = 150000;  // nodes persist 2.5 min before SVG removal
+const LINK_STALE_TIMEOUT_MS = 12000;
+const LINK_GONE_TIMEOUT_MS  = 30000;   // links removed after 30s
 
 // Combined link quality — lower score = worse link. Uses both RSSI and SNR.
 // RSSI: 0 (≤-120) to 90 (>-30). SNR: 0 (≤-15) to 35 (>20).
@@ -440,6 +458,15 @@ function linkQualityColor(rssi, snr) {
     if (s > 80) return '#1A7F37';   // green — strong
     if (s > 50) return '#D29922';   // yellow — medium
     return '#CF222E';                // red — weak
+}
+function isLinkStale(link, nowTs) {
+    return (nowTs - link.lastActive) > LINK_STALE_TIMEOUT_MS;
+}
+function isNodeUnavailableForLink(node, nowTs) {
+    if (!node) return true;
+    if (node.id === meshMyId) return false;
+    const age = nowTs - node.lastSeen;
+    return node.gone || age > LINK_GONE_TIMEOUT_MS;
 }
 function roleColor(role) {
     switch (role) {
@@ -493,31 +520,67 @@ function meshInit() {
         else             return 280 - s * (80/50);           // red → 200–280px
     }
     meshSim = d3.forceSimulation()
-        .force('link', d3.forceLink().id(d => d.id).distance(d => linkDistance(d.rssi, d.snr)).strength(0.6))
-        .force('charge', d3.forceManyBody().strength(-150))
-        .force('collision', d3.forceCollide(40))
-        .alphaDecay(0.08)
+        .force('link', d3.forceLink().id(d => d.id).distance(d => linkDistance(d.rssi, d.snr)).strength(0.32))
+        .force('charge', d3.forceManyBody().strength(-70))
+        .force('collision', d3.forceCollide(36))
+        .force('x', d3.forceX(w / 2).strength(d => d.id === meshMyId ? 0 : 0.018))
+        .force('y', d3.forceY(h / 2).strength(d => d.id === meshMyId ? 0 : 0.018))
+        .alphaDecay(0.16)
         .on('tick', meshD3Tick);
 
     meshAnimLoop();
     setInterval(updateMeshNodeList, 2000);
 }
 
-function meshResize() {
+function meshResize(options = {}) {
     const svgEl = document.getElementById('meshSvg');
     if (!svgEl) return;
+    const recenter = !!options.recenter;
+    const heat = !!options.heat;
     const w = svgEl.clientWidth  || 600;
     const h = svgEl.clientHeight || 400;
     const cx = w / 2, cy = h / 2;
+    const oldCx = (_meshLastSize.w || w) / 2;
+    const oldCy = (_meshLastSize.h || h) / 2;
+    const dx = cx - oldCx;
+    const dy = cy - oldCy;
+    _meshLastSize = { w, h };
 
     d3.select('#meshSvg').attr('width', w).attr('height', h);
 
     if (meshSim) {
-        // Fix gateway position — lock to exact center
+        if (recenter && (dx || dy)) {
+            meshNodes.forEach(n => {
+                n.x = (n.x || cx) + dx;
+                n.y = (n.y || cy) + dy;
+                if (n.fx != null) n.fx += dx;
+                if (n.fy != null) n.fy += dy;
+            });
+        }
         const gw = meshNodes.get(meshMyId);
         if (gw) { gw.x = cx; gw.y = cy; gw.fx = cx; gw.fy = cy; gw.vx = 0; gw.vy = 0; }
-        meshSim.alpha(0.1).restart();
+        meshSim.force('x', d3.forceX(cx).strength(d => d.id === meshMyId ? 0 : 0.018));
+        meshSim.force('y', d3.forceY(cy).strength(d => d.id === meshMyId ? 0 : 0.018));
+        if (heat) meshSim.alpha(Math.max(meshSim.alpha(), 0.04)).restart();
+        else meshD3Tick();
     }
+}
+
+function meshUpdateSelection() {
+    if (!meshSvgRoot) return;
+    meshSvgRoot.select('.mesh-nodes').selectAll('g.mesh-node')
+        .select('path.selection-ring')
+        .attr('opacity', d => d.id === selectedDst ? 1 : 0);
+}
+
+function meshLayoutSignature(activeNodes, linksArr) {
+    const nodes = activeNodes.map(n => `${n.id}:${n.role || '?'}`).sort().join(',');
+    const links = linksArr.map(d => {
+        const s = typeof d.source === 'object' ? d.source.id : d.source;
+        const t = typeof d.target === 'object' ? d.target.id : d.target;
+        return `${Math.min(s, t)}-${Math.max(s, t)}`;
+    }).sort().join(',');
+    return `${nodes}|${links}`;
 }
 
 function meshD3Update() {
@@ -530,59 +593,85 @@ function meshD3Update() {
 
     const nodesArr = [...meshNodes.values()];
 
-    // Fix gateway at exact center — lock position and zero velocity
+    // Ensure gateway starts pinned; meshResize owns later recentering.
     const gw = meshNodes.get(meshMyId);
-    if (gw) { gw.x = cx; gw.y = cy; gw.fx = cx; gw.fy = cy; gw.vx = 0; gw.vy = 0; }
+    if (gw && gw.fx == null) { gw.x = cx; gw.y = cy; gw.fx = cx; gw.fy = cy; gw.vx = 0; gw.vy = 0; }
 
     // Build links array for D3 (drop stale links, mark stale/gone nodes)
     const nowTs = Date.now();
     const goneNodes = new Set();
     nodesArr.forEach(n => {
+        if (n.id === meshMyId) {
+            n.lastSeen = nowTs;
+            n.stale = false;
+            n.gone = false;
+            return;
+        }
         const age = nowTs - n.lastSeen;
         n.stale = age > STALE_TIMEOUT_MS;
-        n.gone  = age > GONE_TIMEOUT_MS;
+        n.gone  = age > NODE_GONE_TIMEOUT_MS;
         if (n.gone && n.id !== meshMyId) {
             goneNodes.add(n.id);
         }
-        // Freeze stale (but not gone) non-gateway nodes at outer ring
-        if (n.stale && !n.gone && n.id !== meshMyId && n.fx == null) {
+        // Freeze stale (but not gone) non-gateway nodes at outer ring unless user-pinned.
+        if (n.stale && !n.gone && !n.pinned && n.id !== meshMyId && n.fx == null) {
             const angle = Math.atan2(n.y - cy, n.x - cx) || Math.random() * Math.PI * 2;
             n.fx = cx + Math.cos(angle) * 310;
             n.fy = cy + Math.sin(angle) * 310;
         }
         // Unfreeze when node becomes active again
-        if (!n.stale && n.fx != null && n.id !== meshMyId) {
+        if (!n.stale && !n.pinned && n.fx != null && n.id !== meshMyId) {
             n.fx = null; n.fy = null;
         }
     });
-    const linksArr = [];
-    const routeLinkKeys = new Set();  // track which edges have active routes
-    meshLinks.forEach((link, key) => {
-        if ((nowTs - link.lastActive) > STALE_TIMEOUT_MS) return;
-        const [aId, bId] = key.split('-').map(Number);
+    const linkByKey = new Map();
+    function addConnectionLink(aId, bId, info, sourceKind) {
+        if (aId === bId) return;
         if (goneNodes.has(aId) || goneNodes.has(bId)) return;
+        if ((nowTs - info.lastActive) > LINK_GONE_TIMEOUT_MS) return;
         const a = meshNodes.get(aId), b = meshNodes.get(bId);
-        if (a && a.stale && b && b.stale) return;
-        routeLinkKeys.add(key);
-        // Fallback: if link has no SNR, try the node's SNR
-        const linkSnr = link.snr != null ? link.snr
+        if (isNodeUnavailableForLink(a, nowTs) || isNodeUnavailableForLink(b, nowTs)) return;
+        const key = `${Math.min(aId, bId)}-${Math.max(aId, bId)}`;
+        const existing = linkByKey.get(key);
+        if (existing && existing.lastActive >= info.lastActive) return;
+        const linkSnr = info.snr != null ? info.snr
             : (meshNodes.get(aId)?.snr ?? meshNodes.get(bId)?.snr ?? null);
-        linksArr.push({ source: aId, target: bId, rssi: link.rssi, snr: linkSnr,
-                        sf: link.sf, hops: link.hops, lastActive: link.lastActive, kind: 'route' });
-    });
-    // Add physical adjacency links from topology graph (deduplicated, skip route links)
-    const physLinkKeys = new Set();
-    meshGraph.forEach((neighbors, srcId) => {
-        if (goneNodes.has(srcId)) return;
-        neighbors.forEach((info, nbrId) => {
-            if (goneNodes.has(nbrId)) return;
-            if ((nowTs - info.lastActive) > STALE_TIMEOUT_MS) return;
-            const key = `${Math.min(srcId, nbrId)}-${Math.max(srcId, nbrId)}`;
-            if (routeLinkKeys.has(key) || physLinkKeys.has(key)) return;
-            physLinkKeys.add(key);
-            linksArr.push({ source: srcId, target: nbrId, rssi: info.rssi, snr: info.snr,
-                            lastActive: info.lastActive, kind: 'physical', hops: 0 });
+        linkByKey.set(key, {
+            source: aId, target: bId,
+            rssi: info.rssi, snr: linkSnr, sf: info.sf,
+            hops: info.hops || 0, lastActive: info.lastActive,
+            kind: sourceKind || 'connection'
         });
+    }
+    meshLinks.forEach((link, key) => {
+        const [aId, bId] = key.split('-').map(Number);
+        if (aId === bId) {
+            meshLinks.delete(key);
+            return;
+        }
+        addConnectionLink(aId, bId, link, 'route');
+    });
+    // Add topology adjacency links into the same visual connection model.
+    meshGraph.forEach((neighbors, srcId) => {
+        neighbors.forEach((info, nbrId) => {
+            addConnectionLink(srcId, nbrId, info, 'topology');
+        });
+    });
+    const linksArr = [...linkByKey.values()];
+
+    const activeLinkNodes = new Set();
+    linksArr.forEach(link => {
+        if (isLinkStale(link, nowTs)) return;
+        const s = typeof link.source === 'object' ? link.source.id : link.source;
+        const t = typeof link.target === 'object' ? link.target.id : link.target;
+        activeLinkNodes.add(s);
+        activeLinkNodes.add(t);
+    });
+    nodesArr.forEach(n => {
+        if (n.id === meshMyId) return;
+        const age = nowTs - n.lastSeen;
+        n.gone = age > NODE_GONE_TIMEOUT_MS;
+        n.stale = n.gone || !activeLinkNodes.has(n.id);
     });
 
     // Subtle dashed hop-distance rings
@@ -614,60 +703,71 @@ function meshD3Update() {
         .attr('font-family', "'JetBrains Mono', monospace")
         .attr('font-size', '9px')
         .attr('text-anchor', 'middle')
-        .attr('dominant-baseline', 'middle');
+        .attr('dominant-baseline', 'middle')
+        .attr('paint-order', 'stroke')
+        .attr('stroke', '#F6F9FC')
+        .attr('stroke-width', 3)
+        .attr('stroke-linejoin', 'round');
     linkEnter.append('text').attr('class', 'link-snr')
         .attr('font-family', "'JetBrains Mono', monospace")
         .attr('font-size', '9px')
         .attr('font-weight', '600')
         .attr('text-anchor', 'middle')
-        .attr('dominant-baseline', 'middle');
+        .attr('dominant-baseline', 'middle')
+        .attr('paint-order', 'stroke')
+        .attr('stroke', '#F6F9FC')
+        .attr('stroke-width', 3)
+        .attr('stroke-linejoin', 'round');
 
     const linkMerge = linkEnter.merge(linkSel);
     // Line color: green/yellow/red based on combined RSSI+SNR quality
     linkMerge.select('line')
         .attr('stroke', d => {
-            if ((nowTs - d.lastActive) > STALE_TIMEOUT_MS) return '#D0D7DE';
+            if (isLinkStale(d, nowTs)) return '#D0D7DE';
             return linkQualityColor(d.rssi, d.snr);
         })
-        .attr('stroke-width', d => d.kind === 'physical' ? 1.5 : 2)
+        .attr('stroke-width', 2)
         .attr('stroke-opacity', d => {
-            if (d.kind === 'physical') return 0.3;
-            if ((nowTs - d.lastActive) > STALE_TIMEOUT_MS) return 0.25;
+            if (isLinkStale(d, nowTs)) return 0.35;
             return 0.7;
         })
         .attr('stroke-dasharray', d => {
-            if (d.kind === 'physical') return '4,4';
-            if ((nowTs - d.lastActive) > STALE_TIMEOUT_MS) return '4,6';
-            return (d.hops > 1) ? '5,3' : null;
+            if (isLinkStale(d, nowTs)) return '4,6';
+            return null;
         });
     // dBm label — darker shade of line color for readability
     linkMerge.select('text.link-dbm')
+        .attr('display', d => Number.isFinite(d.rssi) ? null : 'none')
         .attr('fill', d => {
-            if ((nowTs - d.lastActive) > STALE_TIMEOUT_MS) return '#D0D7DE';
+            if (isLinkStale(d, nowTs)) return '#D0D7DE';
             // Darken the quality color for readability
             const c = linkQualityColor(d.rssi, d.snr);
             return c === '#1A7F37' ? '#0D4A1E' : c === '#D29922' ? '#8B5E00' : '#8B0000';
         })
         .text(d => {
-            if ((nowTs - d.lastActive) > STALE_TIMEOUT_MS) return '-';
+            if (!Number.isFinite(d.rssi)) return '';
+            if (isLinkStale(d, nowTs)) return '-';
             return `${d.rssi}dBm`;
         });
     // SNR label — below dBm, bold colour for readability
     linkMerge.select('text.link-snr')
+        .attr('display', d => Number.isFinite(d.snr) ? null : 'none')
         .attr('fill', d => {
-            if ((nowTs - d.lastActive) > STALE_TIMEOUT_MS) return '#D0D7DE';
+            if (isLinkStale(d, nowTs)) return '#D0D7DE';
             if (d.snr == null) return 'transparent';
             const c = linkQualityColor(d.rssi, d.snr);
             return c === '#1A7F37' ? '#0D4A1E' : c === '#D29922' ? '#8B5E00' : '#8B0000';
         })
         .text(d => {
-            if ((nowTs - d.lastActive) > STALE_TIMEOUT_MS) return '';
+            if (!Number.isFinite(d.snr)) return '';
+            if (isLinkStale(d, nowTs)) return '';
             return (d.snr != null) ? `SNR${Math.round(d.snr)}` : '';
         });
 
     linkSel.exit().remove();
 
     // Nodes — exclude gone nodes from SVG rendering
+    const activeNodes = nodesArr.filter(n => !n.gone);
     const nodesG   = meshSvgRoot.select('.mesh-nodes');
     const nodeSel  = nodesG.selectAll('g.mesh-node').data(activeNodes, d => d.id);
 
@@ -705,17 +805,20 @@ function meshD3Update() {
         .attr('dominant-baseline', 'middle')
         .attr('fill', '#8C959F');
 
-    // Drag — gateway node is pinned, cannot be dragged
+    // Drag — gateway node is pinned, other nodes stay where the user places them.
+    // Double-click a node to release its manual pin back to the live layout.
     const drag = d3.drag()
         .filter((event, d) => d.id !== meshMyId)
         .on('start', (event, d) => {
-            if (!event.active) meshSim.alphaTarget(0.3).restart();
+            if (!event.active) meshSim.alphaTarget(0.08).restart();
             d.fx = d.x; d.fy = d.y;
         })
         .on('drag', (event, d) => { d.fx = event.x; d.fy = event.y; })
         .on('end', (event, d) => {
             if (!event.active) meshSim.alphaTarget(0);
-            d.fx = null; d.fy = null;
+            d.fx = event.x; d.fy = event.y;
+            d.pinned = true;
+            d.vx = 0; d.vy = 0;
         });
 
     nodeEnter.call(drag);
@@ -726,6 +829,14 @@ function meshD3Update() {
         selectedDst = (selectedDst === d.id) ? 0 : d.id;
         const sel = document.getElementById('meshDstSelect');
         if (sel) sel.value = String(selectedDst);
+        meshUpdateSelection();
+    });
+    nodeEnter.on('dblclick', (event, d) => {
+        if (d.id === meshMyId) return;
+        event.stopPropagation();
+        d.pinned = false;
+        d.fx = null; d.fy = null;
+        meshSim.alpha(Math.max(meshSim.alpha(), 0.08)).restart();
         meshD3Update();
     });
 
@@ -765,22 +876,26 @@ function meshD3Update() {
     nodeSel.exit().remove();
 
     // Update simulation — exclude gone nodes
-    const activeNodes = nodesArr.filter(n => !n.gone);
+    const signature = meshLayoutSignature(activeNodes, linksArr);
+    const layoutChanged = signature !== _meshLayoutSignature;
+    _meshLayoutSignature = signature;
     meshSim.nodes(activeNodes);
     meshSim.force('link').links(linksArr);
-    meshSim.alpha(0.3).restart();
+    if (layoutChanged) {
+        meshSim.alpha(Math.max(meshSim.alpha(), 0.14)).restart();
+    } else if (meshSim.alpha() > 0.02) {
+        meshSim.restart();
+    }
 }
 
 function meshD3Tick() {
     if (!meshSvgRoot) return;
 
-    // Force gateway to exact SVG center on every single tick
+    // Gateway is pinned by fx/fy. Avoid recalculating center on every tick;
+    // panel resize handlers update it deliberately.
     if (meshMyId > 0) {
-        const svgEl = document.getElementById('meshSvg');
-        const cx = svgEl ? (svgEl.clientWidth || 600) / 2 : 300;
-        const cy = svgEl ? (svgEl.clientHeight || 400) / 2 : 200;
         const gw = meshNodes.get(meshMyId);
-        if (gw) { gw.x = cx; gw.y = cy; gw.fx = cx; gw.fy = cy; gw.vx = 0; gw.vy = 0; }
+        if (gw && gw.fx != null) { gw.x = gw.fx; gw.y = gw.fy; gw.vx = 0; gw.vy = 0; }
     }
 
     // Update links
@@ -793,8 +908,12 @@ function meshD3Tick() {
             .attr('x1', src.x).attr('y1', src.y)
             .attr('x2', tgt.x).attr('y2', tgt.y);
         const mx = (src.x + tgt.x) / 2, my = (src.y + tgt.y) / 2;
-        g.select('text.link-dbm').attr('x', mx).attr('y', my - 8);
-        g.select('text.link-snr').attr('x', mx).attr('y', my + 10);
+        g.select('text.link-dbm')
+            .attr('x', mx)
+            .attr('y', my - 9);
+        g.select('text.link-snr')
+            .attr('x', mx)
+            .attr('y', my + 9);
     });
 
     // Update nodes
@@ -852,7 +971,7 @@ function meshAddOrUpdate(id, hops, rssi, snr, role) {
             id, hops, rssi, snr, msgCount: 1, role: role || '?', stale: false,
             x: cx + Math.cos(angle) * dist,
             y: cy + Math.sin(angle) * dist,
-            vx: 0, vy: 0, lastSeen: Date.now()
+            vx: 0, vy: 0, lastSeen: Date.now(), pinned: false
         });
     } else {
         const n = meshNodes.get(id);
@@ -862,7 +981,7 @@ function meshAddOrUpdate(id, hops, rssi, snr, role) {
     }
 
     const now = Date.now();
-    const otherCount = [...meshNodes.values()].filter(n => n.id !== meshMyId && (now - n.lastSeen) <= GONE_TIMEOUT_MS).length;
+    const otherCount = [...meshNodes.values()].filter(n => n.id !== meshMyId && (now - n.lastSeen) <= NODE_GONE_TIMEOUT_MS).length;
     document.getElementById('meshNodeCount').innerText = otherCount;
     updateMeshNodeList();
     updateMeshDstSelect();
@@ -878,7 +997,7 @@ function updateMeshNodeList() {
         if (n.id === meshMyId) return;
         const age   = Math.round((now - n.lastSeen) / 1000);
         const stale = (now - n.lastSeen) > STALE_TIMEOUT_MS;
-        const gone  = (now - n.lastSeen) > GONE_TIMEOUT_MS;
+        const gone  = (now - n.lastSeen) > NODE_GONE_TIMEOUT_MS;
         const color = roleColor(n.role);
         const el    = document.createElement('div');
         el.className = 'mesh-node-row' + (stale ? ' stale-row' : '') + (gone ? ' gone-row' : '');
@@ -914,7 +1033,7 @@ function updateMeshDstSelect() {
     const now = Date.now();
     meshNodes.forEach(n => {
         if (n.id === meshMyId) return;
-        if ((now - n.lastSeen) > GONE_TIMEOUT_MS) return;
+        if ((now - n.lastSeen) > NODE_GONE_TIMEOUT_MS) return;
         const opt = document.createElement('option');
         opt.value = String(n.id);
         opt.textContent = `N${n.id}`;
@@ -943,7 +1062,13 @@ function handleMeshInfo(data) {
     if (nodeId === meshMyId) {
         // Update role on existing gateway node
         const gw = meshNodes.get(meshMyId);
-        if (gw) { gw.role = role; meshD3Update(); }
+        if (gw) {
+            gw.role = role;
+            gw.lastSeen = Date.now();
+            gw.stale = false;
+            gw.gone = false;
+            meshD3Update();
+        }
         return;
     }
 
@@ -1210,6 +1335,17 @@ async function connectSerial() {
     }
 }
 
+function normalizeSerialMeshLine(line) {
+    return String(line)
+        // CircuitPython can emit terminal-title OSC sequences around reload output.
+        .replace(/\x1B\][\s\S]*?(?:\x07|\x1B\\)/g, '')
+        // Some browsers/log paths surface the OSC body without the leading ESC.
+        .replace(/\]0;[^\[]*(?=\[)/g, '')
+        .replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, '')
+        .replace(/^\[\s*\d+(?:\.\d+)?\]\s*/, '')
+        .trim();
+}
+
 async function _serialReadLoop(reader) {
     let buf = '';
     try {
@@ -1220,12 +1356,15 @@ async function _serialReadLoop(reader) {
             const lines = buf.split('\n');
             buf = lines.pop();
             lines.forEach(line => {
+                try {
                 const t = line.trim();
                 if (!t) return;
+                const parsed = normalizeSerialMeshLine(t);
+                if (!parsed) return;
 
                 // Classify for mesh log colour
-                const type = t.startsWith('TX') ? 'tx'
-                           : t.startsWith('RX')  ? 'rx'
+                const type = parsed.startsWith('TX') ? 'tx'
+                           : parsed.startsWith('RX')  ? 'rx'
                            : 'rt';
                 addMeshLog(`[esp32] ${t}`, type);
 
@@ -1235,74 +1374,77 @@ async function _serialReadLoop(reader) {
                     appendMonitorLine(
                         rawBox,
                         t,
-                        t.startsWith('RX') ? '' : t.startsWith('TX') ? ' monitor-tx' : '',
+                        parsed.startsWith('RX') ? '' : parsed.startsWith('TX') ? ' monitor-tx' : '',
                         300
                     );
                 }
 
                 // Parse DELIVER → incoming chat bubble (new: "DELIVER C N1→N2 'payload'")
-                const dlv = t.match(/DELIVER\s+(\w)\s+N(\d+)→N(\d+)\s+'?(.*?)'?\s*$/);
+                const dlv = parsed.match(/DELIVER\s+(\w)\s+N(\d+)→N(\d+)\s+'?(.*?)'?\s*$/);
                 if (dlv) {
                     const _src = parseInt(dlv[2]), _dst = parseInt(dlv[3]);
                     addSerialChatBubble(dlv[4], 'in', _dst === 0 ? 0 : _src);
                 }
 
                 // Parse RX H / RX D → node discovery for dst selector
-                const rxNode = t.match(/RX_[HD]\s+N(\d+)/);
+                const rxNode = parsed.match(/RX_[HD]\s+N(\d+)/);
                 if (rxNode) _serialTabNodeAdd(parseInt(rxNode[1]));
 
                 // ── Serial → mesh viz ─────────────────────────────────────
                 // Node identity: MESH_INFO, TX_H, or startup "Node X role=Y"
-                const mStart = t.match(/^Node (\d+)\s+role=(\w)/);
+                const mStart = parsed.match(/^Node (\d+)\s+role=(\w)/);
                 if (mStart) _serialMeshSetId(parseInt(mStart[1]), mStart[2]);
-                const mInfo = t.match(/MESH_INFO:NODE_ID:(\d+)/);
+                const mInfo = parsed.match(/MESH_INFO:NODE_ID:(\d+)/);
                 if (mInfo) {
-                    const rm = t.match(/\bROLE:(\w)/);
+                    const rm = parsed.match(/\bROLE:(\w)/);
                     _serialMeshSetId(parseInt(mInfo[1]), rm ? rm[1] : null);
                 }
                 // TX_H format: "TX_H N2|C|SF7" (from log_event)
-                const mId = t.match(/TX_H N(\d+)\|(\w)\|/);
+                const mId = parsed.match(/TX_H N(\d+)\|(\w)\|/);
                 if (mId) _serialMeshSetId(parseInt(mId[1]), mId[2]);
 
                 // RX_H format: "RX_H N1|E|rssi=-79 snr=13" (from log_event)
-                const mH = t.match(/RX_H N(\d+)\|(\w)\|rssi=(-?\d+)\s+snr=([-\d.]+)/);
+                const mH = parsed.match(/RX_H N(\d+)\|(\w)\|rssi=(-?\d+)\s+snr=([-\d.]+)/);
                 if (mH) _serialMeshNeighbor(parseInt(mH[1]), parseInt(mH[3]), parseFloat(mH[4]), mH[2]);
 
                 // RX WELCOME: role learned from welcome (unchanged print)
-                const mW = t.match(/RX WELCOME from N(\d+)\s+role=(\w)/);
+                const mW = parsed.match(/RX WELCOME from N(\d+)\s+role=(\w)/);
                 if (mW) _serialMeshUpdateRole(parseInt(mW[1]), mW[2]);
 
-                const mNb = t.match(/^NEIGHBOR:N(\d+)\|RSSI:(-?\d+)\|SNR:([-\d.]+)/);
+                const mNb = parsed.match(/^NEIGHBOR:N(\d+)\|RSSI:(-?\d+)\|SNR:([-\d.]+)/);
                 if (mNb) _serialMeshNeighbor(parseInt(mNb[1]), parseInt(mNb[2]), parseFloat(mNb[3]));
 
                 // RX R format: "RX R N1←N2 hops=1 mid=3 →nh=N1 total=1 [NEW]" or "[known]"
-                const mR = t.match(/RX R N(\d+)←N\d+\s+hops=\d+\s+mid=\d+\s+→nh=N(\d+)\s+total=(\d+)\s+\[(?:NEW|known)\]/);
+                const mR = parsed.match(/RX R N(\d+)←N\d+\s+hops=\d+\s+mid=\d+\s+→nh=N(\d+)\s+total=(\d+)\s+\[(?:NEW|known)\]/);
                 if (mR) _serialMeshRoute(parseInt(mR[1]), parseInt(mR[2]), parseInt(mR[3]));
 
-                const mRt = t.match(/^ROUTE:N(\d+)\|NH:N(\d+)\|HOPS:(\d+)/);
+                const mRt = parsed.match(/^ROUTE:N(\d+)\|NH:N(\d+)\|HOPS:(\d+)/);
                 if (mRt) _serialMeshRoute(parseInt(mRt[1]), parseInt(mRt[2]), parseInt(mRt[3]));
 
                 // RX D format: "RX D N4→N3→N1 mid=5 ttl=4 rssi=-80 snr=13.0 'payload'"
-                const mD = t.match(/RX D N(\d+)→(?:N(\d+)→)?N(\d+)\s+mid=\d+\s+ttl=(\d+)\s+rssi=(-?\d+)\s+snr=([-\d.]+)/);
+                const mD = parsed.match(/RX D N(\d+)→(?:N(\d+)→)?N(\d+)\s+mid=\d+\s+ttl=(\d+)\s+rssi=(-?\d+)\s+snr=([-\d.]+)/);
                 if (mD) _serialMeshData(parseInt(mD[1]), parseInt(mD[4]), parseInt(mD[5]), parseFloat(mD[6]));
 
                 // RX D with WELCOME payload
-                const mDw = t.match(/RX D N(\d+).*?'WELCOME:(\w)'/);
+                const mDw = parsed.match(/RX D N(\d+).*?'WELCOME:(\w)'/);
                 if (mDw) _serialMeshUpdateRole(parseInt(mDw[1]), mDw[2]);
 
                 // SF change: "SF_CHG 7→8" or "SF: locked to 8 (local)" or "SF: mode=auto (local)"
-                const mSf = t.match(/SF_CHG\s+\d+→(\d+)/);
+                const mSf = parsed.match(/SF_CHG\s+\d+→(\d+)/);
                 if (mSf) updateSfDisplay(parseInt(mSf[1]));
-                const mSfLock = t.match(/SF:\s+locked\s+to\s+(\d+)/);
+                const mSfLock = parsed.match(/SF:\s+locked\s+to\s+(\d+)/);
                 if (mSfLock) updateSfDisplay(parseInt(mSfLock[1]));
-                const mSfAuto = t.match(/SF:\s+mode=auto/);
+                const mSfAuto = parsed.match(/SF:\s+mode=auto/);
                 if (mSfAuto) {
                     const sfSel = document.getElementById('sfSelect');
                     if (sfSel) sfSel.value = 'AUTO';
                 }
 
+                const mTopology = parsed.match(/^MESH_TOPOLOGY:(.*)$/);
+                if (mTopology) handleMeshTopology(mTopology[1]);
+
                 // TOPO_EDGE: serial topology dump (from serial TOPOLOGY command)
-                const mTe = t.match(/^TOPO_EDGE:N(\d+)-N(\d+)\|RSSI:(-?\d+)(?:\|SNR:([-\d.]+))?/);
+                const mTe = parsed.match(/^TOPO_EDGE:N(\d+)-N(\d+)\|RSSI:(-?\d+)(?:\|SNR:([-\d.]+))?/);
                 if (mTe) {
                     const na = parseInt(mTe[1]), nb = parseInt(mTe[2]), r = parseInt(mTe[3]);
                     const s = mTe[4] != null ? parseFloat(mTe[4]) : null;
@@ -1315,6 +1457,9 @@ async function _serialReadLoop(reader) {
                     if (!meshNodes.has(nb)) meshAddOrUpdate(nb, 1, 0, null);
                     else { meshNodes.get(nb).lastSeen = Date.now(); meshNodes.get(nb).stale = false; }
                     meshD3Update();
+                }
+                } catch (err) {
+                    log('Serial parse/render error: ' + (err && err.message ? err.message : err));
                 }
             });
         }
@@ -1359,12 +1504,28 @@ let _serialMyId   = null;
 let _serialMyRole = '?';
 
 function _serialMeshSetId(id, role) {
-    if (_serialMyId === id && (role == null || _serialMyRole === role)) return;
+    if (_serialMyId === id && (role == null || _serialMyRole === role)) {
+        const n = meshNodes.get(id);
+        if (n) {
+            n.lastSeen = Date.now();
+            n.stale = false;
+            n.gone = false;
+            if (role != null) n.role = role;
+            meshD3Update();
+        }
+        return;
+    }
     if (role != null) _serialMyRole = role;
     if (_serialMyId === id) {
         // same id, role updated — just refresh the node
         const n = meshNodes.get(id);
-        if (n) { n.role = _serialMyRole; meshD3Update(); }
+        if (n) {
+            n.role = _serialMyRole;
+            n.lastSeen = Date.now();
+            n.stale = false;
+            n.gone = false;
+            meshD3Update();
+        }
         return;
     }
     _serialMyId = id;
@@ -1404,10 +1565,30 @@ function _serialMeshUpdateRole(nid, role) {
 function _serialMeshRoute(orig, nh, totalHops) {
     if (writeChar) return;
     if (!meshNodes.has(orig)) meshAddOrUpdate(orig, totalHops, 0, 0);
-    else { meshNodes.get(orig).hops = totalHops; meshNodes.get(orig).lastSeen = Date.now(); }
+    else {
+        const n = meshNodes.get(orig);
+        n.hops = totalHops;
+        n.lastSeen = Date.now();
+        n.stale = false;
+        n.gone = false;
+    }
     if (_serialMyId && nh !== _serialMyId && !meshNodes.has(nh))
         meshAddOrUpdate(nh, Math.max(1, totalHops - 1), 0, 0);
-    const a = Math.min(orig, nh), b = Math.max(orig, nh);
+    else if (_serialMyId && nh !== _serialMyId) {
+        const n = meshNodes.get(nh);
+        if (n) {
+            if (Math.max(1, totalHops - 1) < (n.hops || 99)) n.hops = Math.max(1, totalHops - 1);
+            n.lastSeen = Date.now();
+            n.stale = false;
+            n.gone = false;
+        }
+    }
+
+    // Direct route ads are reported as orig == next_hop. Draw local <-> orig,
+    // not a self-link at orig, otherwise labels render on top of the node.
+    const linkAId = orig === nh ? meshMyId : orig;
+    const linkBId = orig === nh ? orig : nh;
+    const a = Math.min(linkAId, linkBId), b = Math.max(linkAId, linkBId);
     const existing = meshLinks.get(`${a}-${b}`);
     meshLinks.set(`${a}-${b}`, {
         rssi: existing ? existing.rssi : 0,
@@ -1704,6 +1885,15 @@ function firmwareSettings(board) {
     };
 }
 
+function validateFirmwareSettings(settings) {
+    if (settings.role !== 'C' && settings.nodeId === settings.controllerId) {
+        throw new Error(
+            `Node ID collision: role ${settings.role} cannot use N${settings.nodeId} because controller_id is also N${settings.controllerId}. ` +
+            `Flash the controller first or select a different node_id for this node.`
+        );
+    }
+}
+
 function pythonBool(value) {
     return value ? 'True' : 'False';
 }
@@ -1786,6 +1976,12 @@ async function flashDevice(board) {
     }
 
     const settings = firmwareSettings(board);
+    try {
+        validateFirmwareSettings(settings);
+    } catch (e) {
+        log(`Flash error: ${e.message}`);
+        return;
+    }
     const label = `${board === 'nrf' ? 'nRF52840' : 'ESP32-S3'} ${settings.role}`;
     const btns    = document.querySelectorAll('.btn-flash');
     btns.forEach(b => b.classList.add('flashing'));
@@ -1872,13 +2068,13 @@ document.addEventListener('DOMContentLoaded', () => {
     );
 
     window.addEventListener('resize', () => {
-        meshResize();
+        meshResize({ recenter: true, heat: false });
     });
 
     if (window.ResizeObserver) {
         const meshViz = document.getElementById('meshViz');
         if (meshViz) {
-            const observer = new ResizeObserver(() => meshResize());
+            const observer = new ResizeObserver(() => meshResize({ recenter: false, heat: false }));
             observer.observe(meshViz);
         }
     }
@@ -1942,7 +2138,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const clamped = Math.max(200, Math.min(500, w));
             sidebar.style.width = clamped + 'px';
         },
-        () => { if (meshSim) { meshResize(); meshD3Update(); } }
+        () => { if (meshSim) meshResize({ recenter: false, heat: false }); }
     );
 
     initResizeHandle('logResizeHandle', 'y',
@@ -1954,7 +2150,7 @@ document.addEventListener('DOMContentLoaded', () => {
             logPanel.style.height = clamped + 'px';
             logPanel.style.maxHeight = 'none';
         },
-        () => { if (meshSim) meshResize(); }
+        () => { if (meshSim) meshResize({ recenter: false, heat: false }); }
     );
 
     // Restore saved sizes

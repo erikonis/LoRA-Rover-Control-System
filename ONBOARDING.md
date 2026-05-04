@@ -42,7 +42,7 @@ Controller (C) ─── BLE ─── Dashboard (browser)
      ├── Neighbor table (120s expiry, RSSI+SNR+role)
      ├── DTN queue (30s TTL, 3s retry, control payloads excluded)
      ├── Topology tracker (aggregates T: reports into full network graph)
-     └── Adaptive mode (BOOT→ACTIVE→NORMAL→QUIET, currently frozen)
+     └── Traffic mode (BOOT→ACTIVE→NORMAL→QUIET; controls packet cadence only)
 ```
 
 Node roles: **C** (controller, BLE gateway), **R** (relay, forward-only), **E** (endpoint/gadget, servo actuator).
@@ -54,17 +54,17 @@ Node roles: **C** (controller, BLE gateway), **R** (relay, forward-only), **E** 
 - Self-broadcast dedup prevented the controller from receiving its own SF command.
 - 30s cooldown silently dropped explicit SF changes with no retry.
 - **Fix**: Added `mesh.set_sf()` public method that applies locally + broadcasts. Added `force` param to skip cooldown.
-- **Current state**: SF frozen at 7. `_cfg['sf_mode'] = "7"`. `set_sf()` is a no-op. Over-the-air SF commands ignored. Adaptive thresholds adjusted to Semtech demodulation floors but inactive. To re-enable: change `sf_mode` back to `"auto"`.
+- **Current state**: SF frozen at 7. `SF_AUTO_ENABLED = False`, `_cfg['sf_mode'] = "7"`, and `SF_SCAN_ENABLED = False`. `set_sf()` is a no-op. Boot/reconnect SF sweeps are skipped. Over-the-air `SF:` commands are dropped and not forwarded. Adaptive thresholds/code are kept only as future work and are inactive.
 
 ### SX1262 Radio Recovery
 - After TX timeout, `send()` threw before cleanup — radio stuck in TX mode with BUSY high. All subsequent TX failed.
 - **Fix**: Restructured `send()` to always attempt cleanup. Added `_force_standby()` (graceful standby → hardware reset + full `begin()` re-init). Increased `_wait_busy` timeout to 200ms. RadioAdapter adds 10ms settling delay after errors.
+- **Current state**: `send()` now programs a finite SX1262 TX timeout instead of no-timeout TX, and explicitly forces standby before raising `SX1262 TX timeout`. Management packet logs now distinguish successful `TX_H` / `TX R` from `TX_FAIL ...`, so serial logs no longer imply a hello/route was transmitted after `radio tx err`.
 
 ### Node Reconnection
-- `scan_for_network()` ran only at boot. No periodic re-scan. If network SF changed while node was disconnected, node was permanently orphaned.
-- Isolation detection used `not self.neighbors._items` — dict still had entries for 120s until `expire()` purged them. Re-scan never triggered.
-- Isolated nodes drifted into QUIET mode (hello every 30s), slowing reconnection.
-- **Fix**: Isolation check uses `_last_neighbor_seen` age directly. Locked mode: 30s isolation detection, 30s re-scan interval, only checks locked SF. Auto mode: 120s/60s, full SF sweep. Isolated nodes forced to ACTIVE mode.
+- Earlier logic tried to recover isolated nodes by scanning SFs, which is incompatible with the current fixed-SF7 deployment.
+- That left a bug where `scan_for_network()` still swept SF7→SF12 at boot even though `_cfg['sf_mode'] = "7"`.
+- **Fix**: Fixed-SF7 mode now forces the radio back to SF7 and skips boot scan, reconnect scan, and SF command forwarding. Isolated nodes can still move to ACTIVE mode for faster hello/route cadence, but they do not leave SF7.
 
 ### SNR Display
 - Topology protocol (`T:` packets) only encoded RSSI, not SNR. Extended to 4-field format: `nid,rssi,snr`.
@@ -76,7 +76,7 @@ Node roles: **C** (controller, BLE gateway), **R** (relay, forward-only), **E** 
 
 ### Stale / Gone Nodes
 - Topology handlers only created new nodes — never updated `lastSeen` on existing ones. Nodes visible only through topology reports went grey after 30s.
-- **Fix**: Topology handlers update `lastSeen` on ALL referenced nodes. Gone nodes (>60s unseen) removed from SVG, force simulation, and destination dropdown. Shown as "lost" in node list. Stale nodes (30–60s) keep existing behavior (grey, frozen at ring edge).
+- **Fix**: Topology handlers update `lastSeen` on ALL referenced nodes. Active links render solid, stale links render dashed after 12s, and links are removed after 30s. Nodes with no active links are grey/faded; gone nodes (>30s unseen) are removed from SVG, force simulation, and destination dropdown.
 
 ### Dashboard
 - Replaced CSS `resize` property with proper drag handles for sidebar and log panel (saves to localStorage).
@@ -85,14 +85,15 @@ Node roles: **C** (controller, BLE gateway), **R** (relay, forward-only), **E** 
 - Variable name bugs fixed (`nid`→`nodeId`, nonexistent `meshNetSf`→`sfSelect`).
 
 ### Relay Chain Reliability
-- Topology reports and SF commands used probabilistic flooding (~85% per hop) — end-to-end delivery degraded exponentially with chain length.
-- **Fix**: `T:` and `SF:` payloads always forwarded (bypass `_relay_probability()`).
+- Topology reports used probabilistic flooding (~85% per hop) — end-to-end delivery degraded exponentially with chain length.
+- **Fix**: `T:` payloads always forward (bypass `_relay_probability()`). `SF:` commands are dropped while fixed-SF7 mode is active.
+- Control forwarding can fall back to fresh topology if a route table entry expired but the network still reports a 30s-fresh path. Forwarding now logs `TOPO_ROUTE`, `FWD D`, `FWD_FAIL D`, or `DROP relay no route ... control`.
 
 ## What Still Needs Doing
 
 ### High Priority
 1. **Hardware deployment testing**: Flash all boards with current `mesh_core.py`, verify connectivity at SF7, check SNR labels on dashboard, test multi-hop chains.
-2. **Re-enable adaptive SF** (after SF7 is validated): Change `_cfg['sf_mode']` from `"7"` to `"auto"`. The adaptive code is intact — thresholds are set to Semtech floors, 2-consecutive-reading confirmation, coordinated broadcast on change.
+2. **Re-enable adaptive SF** (after SF7 is validated): Treat this as a deliberate future task. It should reintroduce `SF_AUTO_ENABLED = True`, boot/reconnect SF scans, `SF:` packet forwarding, and `_cfg['sf_mode'] = "auto"` together, with hardware tests. Do not partially enable any of these while validating fixed SF7.
 3. **TX reliability**: If `SX1262 busy timeout` or `TX timeout` errors reappear, investigate hardware (RF switch, DIO1 pin, antenna). The software recovery is in place but won't fix broken hardware.
 
 ### Medium Priority
@@ -126,16 +127,25 @@ Do NOT re-enable adaptive SF until base SF7 connectivity is validated on hardwar
 - LBT (Listen-Before-Talk) uses CAD with exponential backoff (20ms base, 40ms jitter, max 5 tries).
 
 ### Network Behavior
-- Hello interval: 5s (BOOT), 10s (ACTIVE/NORMAL), 30s (QUIET).
-- Route ad interval: 5s (BOOT), 10s (ACTIVE), 30s (NORMAL), 120s (QUIET).
-- Neighbor expiry: 120s. Route expiry: 90s.
+- Mode intervals are hello/route/topology: BOOT 5/5/5s, ACTIVE 10/10/10s, NORMAL 10/30/30s, QUIET 20/30/20s.
+- Periodic hello/route/topology packets are staggered with a short management TX gap; `T:` is not sent as the third packet in a same-tick burst.
+- Discovery/change-triggered topology reports are marked urgent and take priority once their scheduled delay expires.
+- A node in QUIET switches back to ACTIVE and sends WELCOME, orientation, then a scheduled near-term topology report when it hears a controller hello. This handles controller restarts without waiting for the next quiet topology report.
+- Local `T:` topology transmissions bypass CAD/LBT and print `TX T seq=... nbrs=...` or `TX_FAIL T ...`; this avoids silent suppression when CAD falsely sees the SF7 channel as busy.
+- Neighbor expiry: 120s. Route expiry: 90s. Topology expiry: 30s.
 - DTN: 30s TTL, 3s retry, max 16 items. Control payloads excluded from DTN.
-- Broadcast forwarding: probabilistic (40%–97% based on RSSI). T: and SF: always forwarded.
+- Broadcast forwarding: probabilistic (40%–97% based on RSSI). `T:` topology reports always forward. `SF:` commands are dropped while fixed-SF7 mode is active.
 - Route TTL: 5 hops max.
 
 ### Dashboard
 - Open `dashboard/index.html` in Chrome/Edge (needs Web Bluetooth and/or Web Serial).
 - Hard-refresh (Ctrl+Shift+R) after any JS/CSS changes.
+- Flashing writes only the deployed flat files: `sx1262.py`, `mesh_core.py`, and `code.py`.
+- nRF52840 supports roles `C` and `E`; ESP32-S3 supports roles `C`, `R`, and `E`. Both board types run the same role classes after board-specific hardware setup.
+- Graph layout is intentionally damped: normal RSSI/topology refreshes update labels without reheating the force simulation. Dragging a non-controller node pins it where placed; double-click releases the manual pin. The controller remains fixed in the center.
+- The graph uses one link visual model: solid = actively connected, dashed = recently stale/disconnected, removed after 30s.
+- Link labels use a consistent midpoint position: dBm above the line midpoint, SNR below it.
+- Nodes with no active links are grey/faded; nodes are removed after 30s unseen.
 - Serial-connected: node ID auto-detected from `Node X role=Y` or `TX_H NX|Y|` lines.
 - BLE-connected: uses nRF52840 as gateway. Group ID selects BLE UUID and frequency (900 + group_id - 1 MHz).
 
@@ -145,6 +155,6 @@ Do NOT re-enable adaptive SF until base SF7 connectivity is validated on hardwar
 - [ ] SNR labels visible on ALL links (direct + inter-node) in D3 graph
 - [ ] Send message to specific node — verify delivery via serial log
 - [ ] Form a 3+ node chain, verify multi-hop routes appear with correct hop counts
-- [ ] Move a node out of range, verify it goes stale (grey at edge) after 30s, gone (removed) after 60s
+- [ ] Move a node out of range, verify links turn dashed after ~12s, node greys when disconnected, and both disappear after ~30s unseen
 - [ ] Bring node back in range, verify it reconnects and re-enters graph within ~10s
-- [ ] Manual SF=7 selected — verify no SF broadcasts in serial log
+- [ ] Manual SF=7 selected — verify no SF broadcasts and no `SCAN: CAD sweep SF7→12` / `RECONNECT: re-scanning SF7→12` lines in serial log
