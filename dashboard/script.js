@@ -1209,6 +1209,15 @@ async function sendMesh() {
         else await _serialWriter.write(`TO:${dst}:${msg}\n`);
         const serialCmd = dst === '0' || dst === 'self' ? msg : `TO:${dst}:${msg}`;
         addMeshLog(`→ serial: "${serialCmd}"`, 'tx');
+        // Mirror as chat bubble in serial page (save/restore active conv)
+        const meshConvId = (dst === '0' || dst === 'self') ? 0 : parseInt(dst);
+        if (typeof _serialEnsureConv === 'function') _serialEnsureConv(meshConvId);
+        if (typeof addSerialChatBubble === 'function') {
+            const prevConv = _serialActiveConv;
+            _serialActiveConv = meshConvId;
+            addSerialChatBubble(msg, 'out');
+            _serialActiveConv = prevConv;
+        }
         return;
     }
     log('No active BLE or serial transport.');
