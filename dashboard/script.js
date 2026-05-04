@@ -59,6 +59,7 @@ function setTab(id) {
     if (btn) btn.classList.add('active');
 
     if (id === 'mesh') setTimeout(() => meshResize({ recenter: true, heat: false }), 50);
+    if (id === 'control') setTimeout(() => { updateControlMap(); updateControlDstSelect(); }, 100);
 }
 
 // =============================================
@@ -1169,11 +1170,9 @@ function addMeshLog(msg, type) {
 }
 
 const CONTROL_PAYLOAD_PREFIXES = [
-    'CMD:',
-    'ENDPOINT:',
-    'SERVO:',
-    'CAPS?',
-    'PING',
+    'CMD:', 'ENDPOINT:', 'SERVO:', 'CAPS?', 'PING',
+    'F', 'B', 'L', 'R', 'S', '+', '-',
+    'H:', 'V:', 'HEADING:', 'SPEED:', 'FWD:', 'BACK:',
 ];
 
 function isControlPayload(text) {
@@ -2064,6 +2063,354 @@ async function loraParrotTest() {
 // =============================================
 // INITIALIZATION
 
+// ═══════════════════════════════════════════════════════════════════════════════
+// CONTROL TAB — rover waypoint planner, compass, grid map
+// ═══════════════════════════════════════════════════════════════════════════════
+
+let _ctlBearing = 0;          // current compass bearing (0=right, 90=up)
+let _ctlSpeed   = 2.5;        // current speed
+let _ctlRoverX  = 250, _ctlRoverY = 250;  // rover position on grid map
+let _waypoints  = [];          // [{bearing, distance, speed, sent}]
+let _ctlPending = false;       // waiting for ACK
+let _ctlAckTimer = null;
+
+function initControlTab() {
+    drawCompass();
+    updateControlMap();
+    updateWaypointList();
+    updateControlDstSelect();
+}
+
+function updateControlDstSelect() {
+    const sel = document.getElementById('controlDstSelect');
+    if (!sel) return;
+    const cur = sel.value;
+    sel.innerHTML = '<option value="0">-- select node --</option>';
+    const now = Date.now();
+    meshNodes.forEach(n => {
+        if (n.id === meshMyId) return;
+        if ((n._fade || 0) >= 1) return;
+        const opt = document.createElement('option');
+        opt.value = String(n.id);
+        opt.textContent = 'N' + n.id + (n.role ? ' [' + n.role + ']' : '');
+        sel.appendChild(opt);
+    });
+    if ([...sel.options].some(o => o.value === cur)) sel.value = cur;
+}
+
+// ── Compass ──────────────────────────────────────────────────────────────
+
+function drawCompass() {
+    const g = document.getElementById('compassTicks');
+    if (!g) return;
+    g.innerHTML = '';
+    for (let d = 0; d < 360; d += 5) {
+        const rad = d * Math.PI / 180;
+        const inner = (d % 15 === 0) ? 56 : (d % 5 === 0 ? 62 : 66);
+        const x1 = 80 + Math.cos(rad) * inner;
+        const y1 = 80 - Math.sin(rad) * inner;
+        const x2 = 80 + Math.cos(rad) * 70;
+        const y2 = 80 - Math.sin(rad) * 70;
+        const tick = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        tick.setAttribute('x1', x1); tick.setAttribute('y1', y1);
+        tick.setAttribute('x2', x2); tick.setAttribute('y2', y2);
+        tick.setAttribute('stroke', d % 15 === 0 ? '#656D76' : '#D0D7DE');
+        tick.setAttribute('stroke-width', d % 15 === 0 ? '1.2' : '0.5');
+        g.appendChild(tick);
+    }
+    // Labels at 0/90/180/270
+    const labels = [[0,'E'],[90,'N'],[180,'W'],[270,'S']];
+    labels.forEach(([d, lbl]) => {
+        const rad = d * Math.PI / 180;
+        const tx = 80 + Math.cos(rad) * 48;
+        const ty = 80 - Math.sin(rad) * 48;
+        const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+        t.setAttribute('x', tx); t.setAttribute('y', ty);
+        t.setAttribute('text-anchor', 'middle');
+        t.setAttribute('dominant-baseline', 'central');
+        t.setAttribute('font-size', '10'); t.setAttribute('font-weight', '700');
+        t.setAttribute('fill', '#656D76'); t.setAttribute('font-family', 'JetBrains Mono, monospace');
+        t.textContent = lbl;
+        g.appendChild(t);
+    });
+    updateCompassNeedle();
+}
+
+function updateCompassNeedle() {
+    const needle = document.getElementById('compassNeedle');
+    if (!needle) return;
+    // _ctlBearing: 0=right(E), 90=up(N). Compass: 0=up(N), 90=right(E)
+    const compassDeg = (90 - _ctlBearing + 360) % 360;
+    const rad = compassDeg * Math.PI / 180;
+    needle.setAttribute('x2', 80 + Math.cos(rad) * 62);
+    needle.setAttribute('y2', 80 - Math.sin(rad) * 62);
+    document.getElementById('bearingInput').value = _ctlBearing.toFixed(1);
+}
+
+function setBearing(deg) {
+    _ctlBearing = ((parseFloat(deg) || 0) % 360 + 360) % 360;
+    updateCompassNeedle();
+}
+
+// Compass drag
+(function() {
+    let dragging = false;
+    document.addEventListener('DOMContentLoaded', () => {
+        const svg = document.getElementById('compassSvg');
+        if (!svg) return;
+        svg.addEventListener('mousedown', e => {
+            dragging = true; e.preventDefault();
+        });
+        document.addEventListener('mousemove', e => {
+            if (!dragging) return;
+            const rect = svg.getBoundingClientRect();
+            const cx = rect.left + rect.width / 2;
+            const cy = rect.top + rect.height / 2;
+            // Angle from center: 0=right, increasing CCW → convert to bearing (0=E, 90=N)
+            const rawDeg = Math.atan2(-(e.clientY - cy), e.clientX - cx) * 180 / Math.PI;
+            let deg = ((rawDeg % 360) + 360) % 360;
+            // Snap to 15°
+            deg = Math.round(deg / 15) * 15;
+            setBearing(deg);
+        });
+        document.addEventListener('mouseup', () => { dragging = false; });
+    });
+})();
+
+// ── Speed ────────────────────────────────────────────────────────────────
+
+function updateSpeedLabel() {
+    const sl = document.getElementById('speedSlider');
+    const sv = document.getElementById('speedValue');
+    if (sl && sv) { _ctlSpeed = parseFloat(sl.value); sv.textContent = _ctlSpeed.toFixed(1); }
+}
+// Expose for HTML onclick
+window.updateSpeedLabel = updateSpeedLabel;
+
+// ── Grid Map ─────────────────────────────────────────────────────────────
+
+function updateControlMap() {
+    const canvas = document.getElementById('controlMap');
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    const W = canvas.width, H = canvas.height;
+    ctx.clearRect(0, 0, W, H);
+    // Background
+    ctx.fillStyle = '#F6F8FA'; ctx.fillRect(0, 0, W, H);
+    // Grid
+    ctx.strokeStyle = '#E1E4E8'; ctx.lineWidth = 0.5;
+    for (let x = 0; x < W; x += 50) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+    for (let y = 0; y < H; y += 50) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+    // Planned path
+    if (_waypoints.length > 1) {
+        ctx.strokeStyle = '#D29922'; ctx.lineWidth = 1.5; ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        let px = _ctlRoverX, py = _ctlRoverY;
+        _waypoints.forEach(wp => {
+            const rad = wp.bearing * Math.PI / 180;
+            const nx = px + Math.cos(rad) * wp.distance;
+            const ny = py - Math.sin(rad) * wp.distance;
+            ctx.lineTo(nx, ny); px = nx; py = ny;
+        });
+        ctx.stroke(); ctx.setLineDash([]);
+    }
+    // Waypoints
+    _waypoints.forEach((wp, i) => {
+        let px = _ctlRoverX, py = _ctlRoverY;
+        for (let j = 0; j <= i; j++) {
+            const rad = _waypoints[j].bearing * Math.PI / 180;
+            if (j === i) { px += Math.cos(rad) * wp.distance; py -= Math.sin(rad) * wp.distance; }
+            else { px += Math.cos(rad) * _waypoints[j].distance; py -= Math.sin(rad) * _waypoints[j].distance; }
+        }
+        ctx.fillStyle = wp.sent ? '#D0D7DE' : (_ctlPending && i === _waypoints.findIndex(w => !w.sent) ? '#0969DA' : '#D29922');
+        ctx.beginPath(); ctx.arc(px, py, 7, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#fff'; ctx.font = '9px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
+        ctx.fillText(i + 1, px, py + 3.5);
+    });
+    // Rover (triangle pointing in bearing direction, north-up: bearing 90 = up)
+    ctx.save(); ctx.translate(_ctlRoverX, _ctlRoverY);
+    ctx.rotate((_ctlBearing - 90) * Math.PI / 180);
+    ctx.fillStyle = '#1d3557'; ctx.strokeStyle = '#0969DA'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(12, 0); ctx.lineTo(-8, -7); ctx.lineTo(-8, 7); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.restore();
+}
+
+// Click on map to add waypoint
+(function() {
+    document.addEventListener('DOMContentLoaded', () => {
+        const map = document.getElementById('controlMap');
+        if (!map) return;
+        map.addEventListener('click', e => {
+            const rect = map.getBoundingClientRect();
+            const mx = e.clientX - rect.left;
+            const my = e.clientY - rect.top;
+            const dx = mx - _ctlRoverX;
+            const dy = -(_ctlRoverY - my); // screen Y is inverted
+            const distance = Math.round(Math.sqrt(dx * dx + dy * dy));
+            if (distance < 10) return;
+            const rawDeg = Math.atan2(dy, dx) * 180 / Math.PI;
+            const bearing = ((Math.round(rawDeg / 15) * 15) % 360 + 360) % 360;
+            addWaypoint(bearing, distance);
+        });
+    });
+})();
+
+// ── Waypoints ────────────────────────────────────────────────────────────
+
+function addWaypoint(bearing, distance, speed) {
+    if (bearing == null) bearing = _ctlBearing;
+    if (distance == null) distance = 100;
+    _waypoints.push({ bearing, distance, speed: speed || _ctlSpeed, sent: false });
+    updateControlMap();
+    updateWaypointList();
+}
+
+function removeWaypoint(idx) {
+    _waypoints.splice(idx, 1);
+    updateControlMap();
+    updateWaypointList();
+}
+
+function clearWaypoints() {
+    _waypoints = [];
+    updateControlMap();
+    updateWaypointList();
+}
+
+function updateWaypointList() {
+    const list = document.getElementById('waypointList');
+    if (!list) return;
+    list.innerHTML = '';
+    _waypoints.forEach((wp, i) => {
+        const row = document.createElement('div');
+        row.className = 'waypoint-row' + (wp.sent ? ' sent' : '');
+        row.innerHTML = '<span class="wp-idx">' + (i + 1) + '</span>' +
+            '<span class="wp-info">bearing <span>' + wp.bearing + '</span>° &nbsp;dist <span>' + wp.distance + '</span>px &nbsp;spd <span>' + wp.speed.toFixed(1) + '</span></span>' +
+            '<button onclick="removeWaypoint(' + i + ')">&times;</button>';
+        list.appendChild(row);
+    });
+}
+
+// ── Send logic ───────────────────────────────────────────────────────────
+
+function sendRoverCmd(cmd) {
+    const dst = document.getElementById('controlDstSelect')?.value || '0';
+    if (dst === '0') { log('Select a target endpoint first'); return; }
+    if (writeChar) {
+        send('SEND_NODE:' + dst + ':' + cmd);
+    } else if (_serialWriter && _serialMyId) {
+        _serialWriter.write('TO:' + dst + ':' + cmd + '\n');
+        addMeshLog('-> rover [' + dst + ']: "' + cmd + '"', 'tx');
+    } else {
+        log('No active transport'); return;
+    }
+    addAckLog('sent: ' + cmd, 'ack-pending');
+}
+
+function sendCurrentBearing() {
+    sendRoverCmd('H:' + _ctlBearing.toFixed(1));
+}
+
+function sendCurrentSpeed() {
+    sendRoverCmd('V:' + _ctlSpeed.toFixed(1));
+}
+
+function sendNextWaypoint() {
+    const idx = _waypoints.findIndex(w => !w.sent);
+    if (idx < 0) { addAckLog('all waypoints done', 'ack-ok'); return; }
+    _executeWaypoint(idx);
+}
+
+function sendAllWaypoints() {
+    const btn = document.getElementById('btnSendAll');
+    if (btn) btn.dataset.auto = '1';
+    _executeWaypoint(_waypoints.findIndex(w => !w.sent));
+}
+
+function _executeWaypoint(idx) {
+    if (idx < 0 || idx >= _waypoints.length) return;
+    const wp = _waypoints[idx];
+    const dst = document.getElementById('controlDstSelect')?.value || '0';
+    if (dst === '0') { log('Select a target endpoint first'); return; }
+    // Translate waypoint to commands
+    const bearing = wp.bearing;
+    const distance = wp.distance;
+    const speed = wp.speed || _ctlSpeed;
+    // Frames per second estimate, speed in px/frame → px/s
+    const pxPerSec = speed * 60;
+    const durationMs = Math.round((distance / pxPerSec) * 1000);
+    const cmds = [
+        'H:' + bearing.toFixed(1),
+        'V:' + speed.toFixed(1),
+    ];
+    if (durationMs > 0) cmds.push('F:' + durationMs);
+    _ctlPending = true;
+    addAckLog('wp ' + (idx + 1) + ': bearing=' + bearing + '° dist=' + distance + 'px → ' + cmds.join(', '), 'ack-pending');
+    _sendCmdChain(dst, cmds, 0, () => {
+        wp.sent = true;
+        _ctlPending = false;
+        // Update rover position
+        const rad = bearing * Math.PI / 180;
+        _ctlRoverX += Math.cos(rad) * distance;
+        _ctlRoverY -= Math.sin(rad) * distance;
+        updateControlMap();
+        updateWaypointList();
+        addAckLog('wp ' + (idx + 1) + ' done', 'ack-ok');
+        // Chain to next unsent
+        const next = _waypoints.findIndex(w => !w.sent);
+        if (next >= 0 && document.getElementById('btnSendAll')?.dataset.auto === '1') {
+            setTimeout(() => _executeWaypoint(next), 200);
+        }
+    });
+}
+
+function _sendCmdChain(dst, cmds, i, done) {
+    if (i >= cmds.length) { done(); return; }
+    const cmd = cmds[i];
+    if (writeChar) {
+        send('SEND_NODE:' + dst + ':' + cmd);
+    } else if (_serialWriter && _serialMyId) {
+        _serialWriter.write('TO:' + dst + ':' + cmd + '\n');
+    }
+    addMeshLog('-> rover [' + dst + ']: "' + cmd + '"', 'tx');
+    // Estimate time for this command + chain
+    let waitMs = 300; // default: turn/speed set
+    if (cmd.startsWith('F:')) waitMs = parseInt(cmd.slice(2)) + 100;
+    if (cmd.startsWith('B:')) waitMs = parseInt(cmd.slice(2)) + 100;
+    addAckLog('  ' + cmd + ' (wait ' + waitMs + 'ms)', 'ack-pending');
+    _ctlAckTimer = setTimeout(() => _sendCmdChain(dst, cmds, i + 1, done), waitMs);
+}
+
+function addAckLog(msg, cls) {
+    const log = document.getElementById('ackLog');
+    if (!log) return;
+    const div = document.createElement('div');
+    div.className = cls || '';
+    div.textContent = '[' + new Date().toLocaleTimeString() + '] ' + msg;
+    log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+    while (log.children.length > 40) log.removeChild(log.firstChild);
+}
+
+// Expose to HTML onclick
+window.setBearing = setBearing;
+window.addWaypoint = addWaypoint;
+window.removeWaypoint = removeWaypoint;
+window.clearWaypoints = clearWaypoints;
+window.sendRoverCmd = sendRoverCmd;
+window.sendCurrentBearing = sendCurrentBearing;
+window.sendCurrentSpeed = sendCurrentSpeed;
+window.sendNextWaypoint = sendNextWaypoint;
+window.sendAllWaypoints = sendAllWaypoints;
+
+// Hook into existing updateMeshDstSelect to also refresh control dest
+const _origUpdateMeshDstSelect = updateMeshDstSelect;
+updateMeshDstSelect = function() {
+    _origUpdateMeshDstSelect();
+    updateControlDstSelect();
+};
+
 document.addEventListener('DOMContentLoaded', () => {
     meshInit();
     renderRoleButtons();
@@ -2176,4 +2523,7 @@ document.addEventListener('DOMContentLoaded', () => {
             logPanel.style.maxHeight = 'none';
         }
     } catch (_) { /* ignore */ }
+
+    // ── Control tab initialisation ────────────────────────────────────────
+    if (typeof initControlTab === 'function') initControlTab();
 });
