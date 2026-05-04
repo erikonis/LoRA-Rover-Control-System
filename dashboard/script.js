@@ -2145,9 +2145,8 @@ function drawCompass() {
 function updateCompassNeedle() {
     const needle = document.getElementById('compassNeedle');
     if (!needle) return;
-    // _ctlBearing: 0=right(E), 90=up(N). Compass: 0=up(N), 90=right(E)
-    const compassDeg = (90 - _ctlBearing + 360) % 360;
-    const rad = compassDeg * Math.PI / 180;
+    // _ctlBearing and SVG both use: 0=right/E, 90=up/N, 180=left/W, 270=down/S
+    const rad = _ctlBearing * Math.PI / 180;
     needle.setAttribute('x2', 80 + Math.cos(rad) * 62);
     needle.setAttribute('y2', 80 - Math.sin(rad) * 62);
     document.getElementById('bearingInput').value = _ctlBearing.toFixed(1);
@@ -2201,16 +2200,23 @@ function updateControlMap() {
     const ctx = canvas.getContext('2d');
     const W = canvas.width, H = canvas.height;
     ctx.clearRect(0, 0, W, H);
-    // Background
-    ctx.fillStyle = '#0d1117'; ctx.fillRect(0, 0, W, H);
-    // Grid
-    ctx.strokeStyle = '#21262d'; ctx.lineWidth = 0.5;
-    for (let x = 0; x < W; x += 50) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
-    for (let y = 0; y < H; y += 50) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
-    // Major grid lines every 100px
-    ctx.strokeStyle = '#30363d'; ctx.lineWidth = 1;
-    for (let x = 0; x < W; x += 100) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
-    for (let y = 0; y < H; y += 100) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+    // Resize canvas to fill container
+    const wrap = canvas.parentElement;
+    if (wrap) {
+        const rw = wrap.clientWidth, rh = wrap.clientHeight;
+        if (rw > 0 && rh > 0 && (canvas.width !== rw || canvas.height !== rh)) {
+            canvas.width = rw; canvas.height = rh;
+            _ctlRoverX = rw / 2; _ctlRoverY = rh / 2;
+        }
+    }
+    const W2 = canvas.width, H2 = canvas.height;
+    ctx.clearRect(0, 0, W2, H2);
+    // White background
+    ctx.fillStyle = '#FFFFFF'; ctx.fillRect(0, 0, W2, H2);
+    // Grid lines
+    ctx.strokeStyle = '#1F2328'; ctx.lineWidth = 0.5;
+    for (let x = 0; x < W2; x += 50) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H2); ctx.stroke(); }
+    for (let y = 0; y < H2; y += 50) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W2, y); ctx.stroke(); }
     // Planned path
     if (_waypoints.length > 1) {
         ctx.strokeStyle = '#D29922'; ctx.lineWidth = 1.5; ctx.setLineDash([6, 4]);
@@ -2237,9 +2243,9 @@ function updateControlMap() {
         ctx.fillStyle = '#fff'; ctx.font = '9px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
         ctx.fillText(i + 1, px, py + 3.5);
     });
-    // Rover (triangle pointing in bearing direction, north-up: bearing 90 = up)
+    // Rover (triangle pointing right in local coords → rotate by bearing)
     ctx.save(); ctx.translate(_ctlRoverX, _ctlRoverY);
-    ctx.rotate((_ctlBearing - 90) * Math.PI / 180);
+    ctx.rotate(_ctlBearing * Math.PI / 180);
     ctx.fillStyle = '#1d3557'; ctx.strokeStyle = '#0969DA'; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.moveTo(12, 0); ctx.lineTo(-8, -7); ctx.lineTo(-8, 7); ctx.closePath();
     ctx.fill(); ctx.stroke();
@@ -2291,6 +2297,15 @@ function clearWaypoints() {
     updateWaypointList();
 }
 
+function toggleWaypoints() {
+    const list = document.getElementById('waypointList');
+    const btn = document.getElementById('btnToggleWaypoints');
+    if (!list || !btn) return;
+    const open = list.style.display !== 'none';
+    list.style.display = open ? 'none' : '';
+    btn.textContent = open ? 'waypoints ▸' : 'waypoints ▾';
+}
+
 function updateWaypointList() {
     const list = document.getElementById('waypointList');
     if (!list) return;
@@ -2318,7 +2333,7 @@ function sendRoverCmd(cmd) {
     } else {
         log('No active transport'); return;
     }
-    addAckLog('sent: ' + cmd, 'ack-pending');
+    log('sent: ' + cmd, 'ack-pending');
 }
 
 function _isControlLocked() {
@@ -2366,7 +2381,7 @@ function sendBack() {
 
 function sendNextWaypoint() {
     const idx = _waypoints.findIndex(w => !w.sent);
-    if (idx < 0) { addAckLog('all waypoints done', 'ack-ok'); return; }
+    if (idx < 0) { log('all waypoints done', 'ack-ok'); return; }
     _executeWaypoint(idx);
 }
 
@@ -2394,7 +2409,7 @@ function _executeWaypoint(idx) {
     ];
     if (durationMs > 0) cmds.push('F:' + durationMs);
     _ctlPending = true;
-    addAckLog('wp ' + (idx + 1) + ': bearing=' + bearing + '° dist=' + distance + 'px → ' + cmds.join(', '), 'ack-pending');
+    log('wp ' + (idx + 1) + ': bearing=' + bearing + '° dist=' + distance + 'px → ' + cmds.join(', '), 'ack-pending');
     _sendCmdChain(dst, cmds, 0, () => {
         wp.sent = true;
         _ctlPending = false;
@@ -2404,7 +2419,7 @@ function _executeWaypoint(idx) {
         _ctlRoverY -= Math.sin(rad) * distance;
         updateControlMap();
         updateWaypointList();
-        addAckLog('wp ' + (idx + 1) + ' done', 'ack-ok');
+        log('wp ' + (idx + 1) + ' done', 'ack-ok');
         // Chain to next unsent
         const next = _waypoints.findIndex(w => !w.sent);
         if (next >= 0 && document.getElementById('btnSendAll')?.dataset.auto === '1') {
@@ -2426,11 +2441,11 @@ function _sendCmdChain(dst, cmds, i, done) {
     let waitMs = 300; // default: turn/speed set
     if (cmd.startsWith('F:')) waitMs = parseInt(cmd.slice(2)) + 100;
     if (cmd.startsWith('B:')) waitMs = parseInt(cmd.slice(2)) + 100;
-    addAckLog('  ' + cmd + ' (wait ' + waitMs + 'ms)', 'ack-pending');
+    log('  ' + cmd + ' (wait ' + waitMs + 'ms)', 'ack-pending');
     _ctlAckTimer = setTimeout(() => _sendCmdChain(dst, cmds, i + 1, done), waitMs);
 }
 
-function addAckLog(msg, cls) {
+function log(msg, cls) {
     const log = document.getElementById('ackLog');
     if (!log) return;
     const div = document.createElement('div');
@@ -2453,6 +2468,7 @@ window.sendFwd = sendFwd;
 window.sendBack = sendBack;
 window.sendNextWaypoint = sendNextWaypoint;
 window.sendAllWaypoints = sendAllWaypoints;
+window.toggleWaypoints = toggleWaypoints;
 
 // Hook into existing updateMeshDstSelect to also refresh control dest
 const _origUpdateMeshDstSelect = updateMeshDstSelect;
