@@ -1466,11 +1466,13 @@ async function _serialReadLoop(reader) {
 }
 
 async function disconnectSerial() {
-    try {
-        if (_serialReader) { await _serialReader.cancel(); _serialReader = null; }
-        if (_serialWriter) { await _serialWriter.close();  _serialWriter = null; }
-        if (_serialPort)   { await _serialPort.close();    _serialPort   = null; }
-    } catch (e) { /* ignore */ }
+    // Clear state first so reconnect works even if close() throws
+    const reader = _serialReader; _serialReader = null;
+    const writer = _serialWriter; _serialWriter = null;
+    const port   = _serialPort;   _serialPort   = null;
+    try { if (reader) await reader.cancel(); } catch (e) { /* ignore */ }
+    try { if (writer) await writer.close();   } catch (e) { /* ignore */ }
+    try { if (port)   await port.close();     } catch (e) { /* ignore */ }
     document.getElementById('serialSendRow').style.display = 'none';
     const btn = document.getElementById('serialBtn');
     if (btn) { btn.textContent = 'Connect Serial'; btn.onclick = connectSerial; }
