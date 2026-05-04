@@ -43,7 +43,7 @@ SF_UP_CONSECUTIVE = 2  # consecutive bad readings required before escalating
 _cfg = {
     'report_topo':    REPORT_TOPOLOGY,
     'topo_interval':  0,        # 0 = mode-based; >0 = override seconds
-    'sf_mode':        "auto",   # "auto" = adaptive, "7"–"12" = fixed
+    'sf_mode':        "7",     # FROZEN: SF7-only until base connectivity is solid
     'network_sf':     LORA_SF,  # current operating SF
     'sf_good_since':  None,     # downgrade hysteresis timestamp
     'sf_bad_count':   0,        # consecutive bad-SNR readings for escalation
@@ -687,25 +687,9 @@ class MeshNetwork:
 
     def set_sf(self, sf_or_auto):
         """Public: apply SF change locally, then broadcast to network.
-        Call with an int (7-12) or the string "AUTO".
-        Skips broadcast if already at the target SF/mode to avoid unnecessary airtime.
+        FROZEN: only SF7 is accepted while base connectivity is being validated.
         """
-        if isinstance(sf_or_auto, str) and sf_or_auto.upper() == "AUTO":
-            if _cfg['sf_mode'] == "auto":
-                print("SF: already auto, skipping"); return
-            _cfg['sf_mode'] = "auto"
-            print("SF: mode=auto (local)")
-        else:
-            sf = int(sf_or_auto)
-            if 7 <= sf <= 12:
-                if _cfg['sf_mode'] == str(sf) and self._current_sf == sf:
-                    print("SF: already SF{0}, skipping".format(sf)); return
-                _cfg['sf_mode'] = str(sf)
-                _cfg['network_sf'] = sf
-                self._apply_sf_change(force=True)
-                print("SF: locked to {0} (local)".format(sf))
-        # Broadcast so other nodes follow
-        self.send_data(0, "SF:{0}".format(sf_or_auto), allow_dtn=False)
+        print("SF: frozen at SF7 — ignoring {0}".format(sf_or_auto))
 
     def _apply_sf_change(self, force=False, broadcast=False):
         """Switch radio to current network_sf and announce the change."""
@@ -898,20 +882,8 @@ class MeshNetwork:
                     except ValueError:
                         print("TOPO: bad interval")
             elif payload_str.startswith("SF:"):
-                val = payload_str[3:]
-                if val == "AUTO":
-                    if _cfg['sf_mode'] != "auto":
-                        _cfg['sf_mode'] = "auto"; print("SF: mode=auto")
-                else:
-                    try:
-                        sf = int(val)
-                        if 7 <= sf <= 12:
-                            if _cfg['sf_mode'] != str(sf) or self._current_sf != sf:
-                                _cfg['sf_mode'] = str(sf); _cfg['network_sf'] = sf
-                                self._apply_sf_change(force=True)
-                                print("SF: locked to {0}".format(sf))
-                    except ValueError:
-                        print("SF: bad value")
+                # FROZEN: SF7-only, ignore all SF commands
+                print("SF: frozen — ignoring over-the-air SF command")
             elif payload_str.startswith("MODE:"):
                 val = payload_str[5:]
                 if val == "QUIET":   self._set_mode(MODE_QUIET)
