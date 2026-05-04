@@ -2067,9 +2067,10 @@ async function loraParrotTest() {
 // CONTROL TAB — rover waypoint planner, compass, grid map
 // ═══════════════════════════════════════════════════════════════════════════════
 
-let _ctlBearing = 0;          // current compass bearing (0=right, 90=up)
+let _ctlBearing = 0;          // current compass bearing (0=right/E, 90=up/N)
 let _ctlSpeed   = 2.5;        // current speed
-let _ctlRoverX  = 250, _ctlRoverY = 250;  // rover position on grid map
+let _ctlRoverX  = 350, _ctlRoverY = 280;  // rover position (canvas center)
+let _ctlMoveType = 'time';    // 'time' or 'distance'
 let _waypoints  = [];          // [{bearing, distance, speed, sent}]
 let _ctlPending = false;       // waiting for ACK
 let _ctlAckTimer = null;
@@ -2079,6 +2080,10 @@ function initControlTab() {
     updateControlMap();
     updateWaypointList();
     updateControlDstSelect();
+    _updateControlLock();
+    // Init rover at canvas center
+    const canvas = document.getElementById('controlMap');
+    if (canvas) { _ctlRoverX = canvas.width / 2; _ctlRoverY = canvas.height / 2; }
 }
 
 function updateControlDstSelect() {
@@ -2096,6 +2101,7 @@ function updateControlDstSelect() {
         sel.appendChild(opt);
     });
     if ([...sel.options].some(o => o.value === cur)) sel.value = cur;
+    _updateControlLock();
 }
 
 // ── Compass ──────────────────────────────────────────────────────────────
@@ -2196,11 +2202,15 @@ function updateControlMap() {
     const W = canvas.width, H = canvas.height;
     ctx.clearRect(0, 0, W, H);
     // Background
-    ctx.fillStyle = '#F6F8FA'; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#0d1117'; ctx.fillRect(0, 0, W, H);
     // Grid
-    ctx.strokeStyle = '#E1E4E8'; ctx.lineWidth = 0.5;
+    ctx.strokeStyle = '#21262d'; ctx.lineWidth = 0.5;
     for (let x = 0; x < W; x += 50) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
     for (let y = 0; y < H; y += 50) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+    // Major grid lines every 100px
+    ctx.strokeStyle = '#30363d'; ctx.lineWidth = 1;
+    for (let x = 0; x < W; x += 100) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+    for (let y = 0; y < H; y += 100) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
     // Planned path
     if (_waypoints.length > 1) {
         ctx.strokeStyle = '#D29922'; ctx.lineWidth = 1.5; ctx.setLineDash([6, 4]);
@@ -2242,11 +2252,14 @@ function updateControlMap() {
         const map = document.getElementById('controlMap');
         if (!map) return;
         map.addEventListener('click', e => {
+            if (_isControlLocked()) return;
             const rect = map.getBoundingClientRect();
-            const mx = e.clientX - rect.left;
-            const my = e.clientY - rect.top;
+            const scaleX = map.width / rect.width;
+            const scaleY = map.height / rect.height;
+            const mx = (e.clientX - rect.left) * scaleX;
+            const my = (e.clientY - rect.top) * scaleY;
             const dx = mx - _ctlRoverX;
-            const dy = -(_ctlRoverY - my); // screen Y is inverted
+            const dy = _ctlRoverY - my; // screen Y inverted: up = positive
             const distance = Math.round(Math.sqrt(dx * dx + dy * dy));
             if (distance < 10) return;
             const rawDeg = Math.atan2(dy, dx) * 180 / Math.PI;
@@ -2295,8 +2308,8 @@ function updateWaypointList() {
 // ── Send logic ───────────────────────────────────────────────────────────
 
 function sendRoverCmd(cmd) {
+    if (_isControlLocked()) { log('Select a target endpoint first'); return; }
     const dst = document.getElementById('controlDstSelect')?.value || '0';
-    if (dst === '0') { log('Select a target endpoint first'); return; }
     if (writeChar) {
         send('SEND_NODE:' + dst + ':' + cmd);
     } else if (_serialWriter && _serialMyId) {
@@ -2308,12 +2321,47 @@ function sendRoverCmd(cmd) {
     addAckLog('sent: ' + cmd, 'ack-pending');
 }
 
+function _isControlLocked() {
+    const dst = document.getElementById('controlDstSelect')?.value || '0';
+    return dst === '0';
+}
+
+function _updateControlLock() {
+    const wrap = document.querySelector('.control-map-wrap');
+    const overlay = document.getElementById('mapOverlay');
+    const locked = _isControlLocked();
+    if (wrap) wrap.classList.toggle('locked', locked);
+    if (overlay) overlay.querySelector('span').textContent = locked ? 'select an endpoint to begin' : 'click to add waypoint';
+}
+
 function sendCurrentBearing() {
     sendRoverCmd('H:' + _ctlBearing.toFixed(1));
 }
 
 function sendCurrentSpeed() {
     sendRoverCmd('V:' + _ctlSpeed.toFixed(1));
+}
+
+function sendFwd() {
+    const amt = parseInt(document.getElementById('fwdAmount')?.value || '500');
+    const unit = document.getElementById('fwdUnit')?.value || 'time';
+    if (unit === 'dist') {
+        const ms = Math.round((amt / (_ctlSpeed * 60)) * 1000);
+        sendRoverCmd('F:' + ms);
+    } else {
+        sendRoverCmd('F:' + amt);
+    }
+}
+
+function sendBack() {
+    const amt = parseInt(document.getElementById('backAmount')?.value || '300');
+    // Always time for backward (distance mode uses same translation)
+    if (_ctlMoveType === 'dist') {
+        const ms = Math.round((amt / (_ctlSpeed * 60)) * 1000);
+        sendRoverCmd('B:' + ms);
+    } else {
+        sendRoverCmd('B:' + amt);
+    }
 }
 
 function sendNextWaypoint() {
@@ -2330,9 +2378,9 @@ function sendAllWaypoints() {
 
 function _executeWaypoint(idx) {
     if (idx < 0 || idx >= _waypoints.length) return;
+    if (_isControlLocked()) { log('Select a target endpoint first'); return; }
     const wp = _waypoints[idx];
     const dst = document.getElementById('controlDstSelect')?.value || '0';
-    if (dst === '0') { log('Select a target endpoint first'); return; }
     // Translate waypoint to commands
     const bearing = wp.bearing;
     const distance = wp.distance;
@@ -2401,6 +2449,8 @@ window.clearWaypoints = clearWaypoints;
 window.sendRoverCmd = sendRoverCmd;
 window.sendCurrentBearing = sendCurrentBearing;
 window.sendCurrentSpeed = sendCurrentSpeed;
+window.sendFwd = sendFwd;
+window.sendBack = sendBack;
 window.sendNextWaypoint = sendNextWaypoint;
 window.sendAllWaypoints = sendAllWaypoints;
 
