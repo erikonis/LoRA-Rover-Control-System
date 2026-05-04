@@ -670,3 +670,108 @@ body.resizing-y {
     display: none; position: absolute; inset: 0; overflow-y: auto;
 }
 .serial-chat-pane.active-pane { display: flex; }
+
+/* ── control tab ───────────────────────────────────────────────────────── */
+.control-layout {
+    display: flex; width: 100%; height: 100%; overflow: hidden;
+}
+.control-sidebar {
+    width: 240px; flex-shrink: 0;
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+    padding: 16px;
+    display: flex; flex-direction: column; gap: 10px;
+    height: 100%; overflow-y: auto;
+}
+.control-sidebar .sidebar-title { font-size: 16px; font-weight: 800; margin: 0; }
+.control-sidebar .sidebar-sub  { font-size: 11px; color: var(--text-dim); margin: 0 0 4px; }
+.control-sidebar .field { margin-bottom: 0; }
+.control-sidebar select {
+    width: 100%; font-family: var(--font); font-size: 12px;
+    padding: 6px 8px; border: 1px solid var(--border);
+    border-radius: var(--r-sm); background: var(--surface); color: var(--text);
+}
+
+/* compass */
+.compass-wrap { text-align: center; }
+#compassSvg { cursor: grab; display: block; margin: 0 auto 4px; border-radius: 50%; }
+#compassSvg:active { cursor: grabbing; }
+.compass-readout { display: flex; align-items: center; justify-content: center; gap: 4px; margin-bottom: 6px; }
+.compass-readout input {
+    width: 60px; text-align: center; font-family: var(--font); font-size: 14px; font-weight: 700;
+    padding: 4px 6px; border: 1px solid var(--border); border-radius: var(--r-sm);
+    background: var(--surface); color: var(--text);
+}
+.compass-unit { font-size: 11px; color: var(--text-dim); }
+.compass-presets { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; }
+.preset-btn {
+    font-family: var(--font); font-size: 10px; font-weight: 700;
+    padding: 4px 0; border: 1px solid var(--border); border-radius: var(--r-sm);
+    background: var(--surface); color: var(--text-dim); cursor: pointer;
+}
+.preset-btn:hover { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+.control-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+
+/* grid map */
+.control-main {
+    flex: 1; display: flex; flex-direction: column; overflow: hidden; min-width: 0;
+}
+.control-map-wrap {
+    flex: 1; position: relative; overflow: hidden;
+    background: var(--bg); border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: center;
+}
+.control-map-wrap canvas { display: block; }
+.map-overlay {
+    position: absolute; top: 8px; left: 50%; transform: translateX(-50%);
+    font-size: 11px; color: var(--text-muted);
+    background: var(--surface); padding: 4px 10px;
+    border: 1px solid var(--border-sub); border-radius: var(--r-sm);
+    pointer-events: none;
+}
+
+/* waypoint bar */
+.waypoint-bar {
+    display: flex; align-items: center; gap: 6px;
+    padding: 8px 12px; background: var(--surface);
+    border-bottom: 1px solid var(--border-sub); flex-shrink: 0;
+}
+.waypoint-label {
+    font-size: 11px; font-weight: 700; color: var(--text-dim);
+    text-transform: uppercase; letter-spacing: 0.04em;
+}
+
+/* waypoint list */
+.waypoint-list {
+    max-height: 120px; overflow-y: auto; flex-shrink: 0;
+    background: var(--bg); padding: 4px 12px;
+    border-bottom: 1px solid var(--border-sub);
+}
+.waypoint-row {
+    display: flex; align-items: center; gap: 8px;
+    padding: 5px 8px; font-size: 11px;
+    border: 1px solid var(--border-sub); border-radius: var(--r-sm);
+    margin: 3px 0; background: var(--surface);
+}
+.waypoint-row .wp-idx { font-weight: 700; color: var(--accent); min-width: 16px; }
+.waypoint-row .wp-info { flex: 1; color: var(--text-dim); }
+.waypoint-row .wp-info span { color: var(--text); font-weight: 600; }
+.waypoint-row button {
+    background: none; border: none; color: var(--text-muted);
+    cursor: pointer; font-size: 12px; padding: 0 2px;
+}
+.waypoint-row button:hover { color: var(--err); }
+.waypoint-row.sent   { opacity: 0.5; }
+.waypoint-row.pending { border-color: var(--accent); }
+
+/* ACK log */
+.ack-log {
+    height: 80px; flex-shrink: 0; overflow-y: auto;
+    background: var(--surface); padding: 6px 12px;
+    font-family: var(--font); font-size: 10px; color: var(--text-dim);
+    border-top: 1px solid var(--border-sub);
+}
+.ack-log .ack-ok  { color: var(--ok); }
+.ack-log .ack-err { color: var(--err); }
+.ack-log .ack-pending { color: var(--warn); }

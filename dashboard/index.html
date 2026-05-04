@@ -20,6 +20,7 @@
             <button type="button" class="nav-btn active" onclick="setTab('home')">connect</button>
             <button type="button" class="nav-btn" onclick="setTab('mesh')">mesh</button>
             <button type="button" class="nav-btn" onclick="setTab('serial')">serial</button>
+            <button type="button" class="nav-btn" onclick="setTab('control')">control</button>
         </nav>
     </header>
 
@@ -215,6 +216,89 @@
             <div class="resize-handle resize-handle-y" id="logResizeHandle"></div>
             <div id="meshLog"></div>
         </main>
+    </section>
+
+    <!-- ── control ──────────────────────────────────────────────────────────── -->
+    <section id="view-control" class="view-section">
+        <div class="control-layout">
+            <!-- left: compass + speed + send -->
+            <aside class="control-sidebar">
+                <h2 class="sidebar-title">rover_control</h2>
+                <p class="sidebar-sub" id="controlEndpointLabel">no endpoint selected</p>
+
+                <div class="field" style="margin-bottom:6px;">
+                    <label>target_endpoint</label>
+                    <select id="controlDstSelect">
+                        <option value="0">-- select node --</option>
+                    </select>
+                </div>
+
+                <!-- Compass -->
+                <div class="compass-wrap">
+                    <svg id="compassSvg" viewBox="0 0 160 160" width="160" height="160">
+                        <circle cx="80" cy="80" r="72" fill="none" stroke="var(--border)" stroke-width="1"/>
+                        <circle cx="80" cy="80" r="66" fill="none" stroke="var(--border-sub)" stroke-width="0.5" stroke-dasharray="2,4"/>
+                        <g id="compassTicks"></g>
+                        <line id="compassNeedle" x1="80" y1="80" x2="80" y2="18" stroke="#ff6b35" stroke-width="2.5" stroke-linecap="round"/>
+                        <circle cx="80" cy="80" r="5" fill="var(--accent)"/>
+                        <circle cx="80" cy="80" r="2.5" fill="#fff"/>
+                    </svg>
+                    <div class="compass-readout">
+                        <input type="number" id="bearingInput" value="0" min="0" max="360" step="0.1" onchange="setBearing(this.value)">
+                        <span class="compass-unit">deg</span>
+                    </div>
+                    <div class="compass-presets">
+                        <button type="button" class="preset-btn" onclick="setBearing(0)">N</button>
+                        <button type="button" class="preset-btn" onclick="setBearing(45)">NE</button>
+                        <button type="button" class="preset-btn" onclick="setBearing(90)">E</button>
+                        <button type="button" class="preset-btn" onclick="setBearing(135)">SE</button>
+                        <button type="button" class="preset-btn" onclick="setBearing(180)">S</button>
+                        <button type="button" class="preset-btn" onclick="setBearing(225)">SW</button>
+                        <button type="button" class="preset-btn" onclick="setBearing(270)">W</button>
+                        <button type="button" class="preset-btn" onclick="setBearing(315)">NW</button>
+                    </div>
+                </div>
+
+                <!-- Speed -->
+                <div class="field">
+                    <label>speed: <span id="speedValue">2.5</span></label>
+                    <input type="range" id="speedSlider" min="0.5" max="6.0" step="0.1" value="2.5" oninput="updateSpeedLabel()">
+                </div>
+
+                <!-- Direct command buttons -->
+                <div class="control-actions">
+                    <button type="button" class="btn-primary small" onclick="sendRoverCmd('F:500')" style="background:var(--ok)">fwd 500ms</button>
+                    <button type="button" class="btn-primary small" onclick="sendRoverCmd('B:500')">back 500ms</button>
+                    <button type="button" class="btn-secondary small" onclick="sendRoverCmd('L')">turn L</button>
+                    <button type="button" class="btn-secondary small" onclick="sendRoverCmd('R')">turn R</button>
+                    <button type="button" class="btn-danger small" onclick="sendRoverCmd('S')">stop</button>
+                </div>
+                <div class="control-actions" style="margin-top:4px;">
+                    <button type="button" class="btn-primary small" onclick="sendCurrentBearing()">send bearing</button>
+                    <button type="button" class="btn-primary small" onclick="sendCurrentSpeed()">send speed</button>
+                </div>
+            </aside>
+
+            <!-- right: grid map + waypoints -->
+            <main class="control-main">
+                <div class="control-map-wrap">
+                    <canvas id="controlMap" width="500" height="500"></canvas>
+                    <div class="map-overlay" id="mapOverlay">
+                        <span>click to add waypoint</span>
+                    </div>
+                </div>
+                <div class="waypoint-bar">
+                    <span class="waypoint-label">waypoints</span>
+                    <button type="button" class="btn-secondary small" onclick="addWaypoint()">+ add</button>
+                    <button type="button" class="btn-secondary small" onclick="clearWaypoints()">clear</button>
+                    <span style="flex:1;"></span>
+                    <button type="button" class="btn-primary small" id="btnSendNext" onclick="sendNextWaypoint()">send next</button>
+                    <button type="button" class="btn-primary small" id="btnSendAll" onclick="sendAllWaypoints()">send all</button>
+                </div>
+                <div id="waypointList" class="waypoint-list"></div>
+                <div id="ackLog" class="ack-log"></div>
+            </main>
+        </div>
     </section>
 
 </div>
