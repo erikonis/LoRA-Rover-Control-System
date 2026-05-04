@@ -1275,8 +1275,8 @@ async function _serialReadLoop(reader) {
                 const mNb = t.match(/^NEIGHBOR:N(\d+)\|RSSI:(-?\d+)\|SNR:([-\d.]+)/);
                 if (mNb) _serialMeshNeighbor(parseInt(mNb[1]), parseInt(mNb[2]), parseFloat(mNb[3]));
 
-                // RX R format: "RX R N1←N2 hops=1 mid=3 →nh=N1 total=1 [NEW]"
-                const mR = t.match(/RX R N(\d+)←N\d+\s+hops=\d+\s+mid=\d+\s+→nh=N(\d+)\s+total=(\d+)\s+\[NEW\]/);
+                // RX R format: "RX R N1←N2 hops=1 mid=3 →nh=N1 total=1 [NEW]" or "[known]"
+                const mR = t.match(/RX R N(\d+)←N\d+\s+hops=\d+\s+mid=\d+\s+→nh=N(\d+)\s+total=(\d+)\s+\[(?:NEW|known)\]/);
                 if (mR) _serialMeshRoute(parseInt(mR[1]), parseInt(mR[2]), parseInt(mR[3]));
 
                 const mRt = t.match(/^ROUTE:N(\d+)\|NH:N(\d+)\|HOPS:(\d+)/);
