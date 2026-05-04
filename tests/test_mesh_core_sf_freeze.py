@@ -155,12 +155,12 @@ class MeshCoreSfFreezeTests(unittest.TestCase):
         payloads = [packet for packet, _ in radio.sent]
         self.assertTrue(any(b"T:3:" in packet for packet in payloads))
 
-    def test_quiet_mode_intervals_are_not_longer_than_one_minute(self):
-        hello_s, route_s, topo_s = mesh_core.MODE_INTERVALS[mesh_core.MODE_QUIET]
-
-        self.assertLessEqual(hello_s, 20)
-        self.assertLessEqual(route_s, 60)
-        self.assertLessEqual(topo_s, 60)
+    def test_quiet_mode_intervals_are_reasonable(self):
+        hello_s, route_s, topo_max_s = mesh_core.MODE_INTERVALS[mesh_core.MODE_QUIET]
+        # Topology is event-driven; topo_max_s is only the fallback interval
+        self.assertLessEqual(hello_s, 60)
+        self.assertLessEqual(route_s, 120)
+        self.assertLessEqual(topo_max_s, 900)
 
     def test_expired_neighbor_wakes_active_and_reports_topology(self):
         radio = FakeRadio()

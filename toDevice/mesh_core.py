@@ -100,15 +100,17 @@ MODE_NORMAL = 2
 MODE_QUIET  = 3
 
 MODE_INTERVALS = {
-    MODE_BOOT:   (5,   5,   5),      # (hello_s, route_s, topo_s)
-    MODE_ACTIVE: (10,  10,  10),
-    MODE_NORMAL: (10,  30,  30),
-    MODE_QUIET:  (20,  30,  20),
+    # (hello_s, route_s, topo_max_s) — topology is event-driven, topo_max is fallback
+    MODE_BOOT:   (5,   5,   120),
+    MODE_ACTIVE: (10,  10,  120),
+    MODE_NORMAL: (10,  30,  300),
+    MODE_QUIET:  (30,  60,  600),
 }
 
 MGMT_TX_GAP_S      = 0.75  # minimum gap between periodic H/R/T packets
 ROUTE_TX_OFFSET_S  = 1.0   # stagger route ads after hello
 TOPO_TX_OFFSET_S   = 2.0   # stagger topology after hello/route
+TOPO_CHANGE_RSSI_DB = 6    # RSSI change that triggers an immediate topology report
 BOOT_DURATION      = 60    # seconds in BOOT before transitioning to NORMAL
 STABLE_CHECKS      = 4     # consecutive stable checks before downgrading mode
 RSSI_CHANGE_THRESH = 6     # dB change that counts as a topology change
@@ -492,6 +494,8 @@ class MeshNetwork:
         self._last_expire = now
         self._last_mgmt_tx = now - MGMT_TX_GAP_S
         self._topo_urgent = False
+        self._last_topo_snapshot = {}   # for event-driven topology: skip if unchanged
+        self._last_topo_sent = 0        # timestamp of last topology TX (for max-interval fallback)
         # Adaptive mode state
         self._mode = MODE_BOOT
         self._boot_start = now
@@ -819,11 +823,17 @@ class MeshNetwork:
                 self._reconnect_scan_at = now + 60.0
 
         if now - self._last_mgmt_tx >= MGMT_TX_GAP_S:
-            if self._topo_urgent and now - self._last_topo >= topo_int:
+            # Topology is event-driven: send on neighbour change, or max interval fallback.
+            # This eliminates redundant T: packets that carry the same RSSI/SNR every cycle.
+            topo_changed = self.neighbors.changed_since(self._last_topo_snapshot, TOPO_CHANGE_RSSI_DB)
+            topo_overdue = (now - self._last_topo_sent) >= topo_int
+            if self._topo_urgent or (topo_changed and topo_overdue):
                 self._last_topo = now
                 self._last_mgmt_tx = now
                 self._topo_urgent = False
-                self.send_topology_report()
+                if self.send_topology_report():
+                    self._last_topo_snapshot = self.neighbors.snapshot()
+                    self._last_topo_sent = now
             elif now - self._last_hello >= h_int:
                 self._last_hello = now
                 self._last_mgmt_tx = now
@@ -832,11 +842,13 @@ class MeshNetwork:
                 self._last_route = now
                 self._last_mgmt_tx = now
                 self.send_route_ad()
-            elif now - self._last_topo >= topo_int:
+            elif topo_overdue:
+                # Max interval fallback — send even if unchanged, then reset timer
                 self._last_topo = now
                 self._last_mgmt_tx = now
-                self._topo_urgent = False
-                self.send_topology_report()
+                if self.send_topology_report():
+                    self._last_topo_snapshot = self.neighbors.snapshot()
+                    self._last_topo_sent = now
         # Adaptive SF — periodic downgrade check
         if SF_AUTO_ENABLED and _cfg['sf_mode'] == "auto" and sf_check_down(self.neighbors._items, now):
             self._apply_sf_change(broadcast=True)
