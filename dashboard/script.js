@@ -437,10 +437,7 @@ let _meshLayoutSignature = '';
 let _meshLastSize = { w: 0, h: 0 };
 
 // SF → link color (green=best, red=worst)
-const STALE_TIMEOUT_MS = 12000;
-const NODE_GONE_TIMEOUT_MS = 150000;  // nodes persist 2.5 min before SVG removal
-const LINK_STALE_TIMEOUT_MS = 12000;
-const LINK_GONE_TIMEOUT_MS  = 30000;   // links removed after 30s
+const STALE_TIMEOUT_MS = 12000;  // node considered stale after 12s no contact
 
 // Combined link quality — lower score = worse link. Uses both RSSI and SNR.
 // RSSI: 0 (≤-120) to 90 (>-30). SNR: 0 (≤-15) to 35 (>20).
@@ -458,15 +455,6 @@ function linkQualityColor(rssi, snr) {
     if (s > 80) return '#1A7F37';   // green — strong
     if (s > 50) return '#D29922';   // yellow — medium
     return '#CF222E';                // red — weak
-}
-function isLinkStale(link, nowTs) {
-    return (nowTs - link.lastActive) > LINK_STALE_TIMEOUT_MS;
-}
-function isNodeUnavailableForLink(node, nowTs) {
-    if (!node) return true;
-    if (node.id === meshMyId) return false;
-    const age = nowTs - node.lastSeen;
-    return node.gone || age > LINK_GONE_TIMEOUT_MS;
 }
 function roleColor(role) {
     switch (role) {
@@ -597,61 +585,51 @@ function meshD3Update() {
     const gw = meshNodes.get(meshMyId);
     if (gw && gw.fx == null) { gw.x = cx; gw.y = cy; gw.fx = cx; gw.fy = cy; gw.vx = 0; gw.vy = 0; }
 
-    // Build links array for D3 (drop stale links, mark stale/gone nodes)
+    // ── Link / node lifecycle timeouts ──────────────────────────────────────
+    const LINK_FADE_START_MS = 12000;   // 12s:  link turns dashed
+    const LINK_FADE_END_MS   = 30000;   // 30s:  link fully transparent, removed
+    const NODE_FADE_START_MS = 30000;   // 30s:  node starts fading (after links gone)
+    const NODE_FADE_END_MS   = 150000;  // 2.5m: node fully transparent, removed
+
     const nowTs = Date.now();
     const goneNodes = new Set();
+
+    // First pass: basic age properties
     nodesArr.forEach(n => {
         if (n.id === meshMyId) {
-            n.lastSeen = nowTs;
-            n.stale = false;
-            n.gone = false;
+            n.lastSeen = nowTs; n.stale = false; n.gone = false; n._fade = 0; n._hasLinks = true;
             return;
         }
-        const age = nowTs - n.lastSeen;
-        n.stale = age > STALE_TIMEOUT_MS;
-        n.gone  = age > NODE_GONE_TIMEOUT_MS;
-        if (n.gone && n.id !== meshMyId) {
-            goneNodes.add(n.id);
-        }
-        // Freeze stale (but not gone) non-gateway nodes at outer ring unless user-pinned.
-        if (n.stale && !n.gone && !n.pinned && n.id !== meshMyId && n.fx == null) {
-            const angle = Math.atan2(n.y - cy, n.x - cx) || Math.random() * Math.PI * 2;
-            n.fx = cx + Math.cos(angle) * 310;
-            n.fy = cy + Math.sin(angle) * 310;
-        }
-        // Unfreeze when node becomes active again
-        if (!n.stale && !n.pinned && n.fx != null && n.id !== meshMyId) {
-            n.fx = null; n.fy = null;
-        }
+        n._fade = 0; n._hasLinks = false;
     });
+
+    // Build links — include fading links (within LINK_FADE_END_MS), skip fully expired
     const linkByKey = new Map();
     function addConnectionLink(aId, bId, info, sourceKind) {
         if (aId === bId) return;
+        const linkAge = nowTs - info.lastActive;
+        if (linkAge > LINK_FADE_END_MS) return;            // fully expired
         if (goneNodes.has(aId) || goneNodes.has(bId)) return;
-        if ((nowTs - info.lastActive) > LINK_GONE_TIMEOUT_MS) return;
-        const a = meshNodes.get(aId), b = meshNodes.get(bId);
-        if (isNodeUnavailableForLink(a, nowTs) || isNodeUnavailableForLink(b, nowTs)) return;
         const key = `${Math.min(aId, bId)}-${Math.max(aId, bId)}`;
         const existing = linkByKey.get(key);
         if (existing && existing.lastActive >= info.lastActive) return;
         const linkSnr = info.snr != null ? info.snr
             : (meshNodes.get(aId)?.snr ?? meshNodes.get(bId)?.snr ?? null);
+        // Link fade: 0=solid, linear 0→1 from LINK_FADE_START_MS to LINK_FADE_END_MS
+        const linkFade = Math.max(0, Math.min(1, (linkAge - LINK_FADE_START_MS) / (LINK_FADE_END_MS - LINK_FADE_START_MS)));
         linkByKey.set(key, {
             source: aId, target: bId,
             rssi: info.rssi, snr: linkSnr, sf: info.sf,
             hops: info.hops || 0, lastActive: info.lastActive,
-            kind: sourceKind || 'connection'
+            kind: sourceKind || 'connection',
+            _fade: linkFade
         });
     }
     meshLinks.forEach((link, key) => {
         const [aId, bId] = key.split('-').map(Number);
-        if (aId === bId) {
-            meshLinks.delete(key);
-            return;
-        }
+        if (aId === bId) { meshLinks.delete(key); return; }
         addConnectionLink(aId, bId, link, 'route');
     });
-    // Add topology adjacency links into the same visual connection model.
     meshGraph.forEach((neighbors, srcId) => {
         neighbors.forEach((info, nbrId) => {
             addConnectionLink(srcId, nbrId, info, 'topology');
@@ -659,22 +637,37 @@ function meshD3Update() {
     });
     const linksArr = [...linkByKey.values()];
 
+    // Which nodes have at least one non-expired link (< LINK_FADE_END_MS)?
     const activeLinkNodes = new Set();
     linksArr.forEach(link => {
-        if (isLinkStale(link, nowTs)) return;
         const s = typeof link.source === 'object' ? link.source.id : link.source;
         const t = typeof link.target === 'object' ? link.target.id : link.target;
-        activeLinkNodes.add(s);
-        activeLinkNodes.add(t);
+        activeLinkNodes.add(s); activeLinkNodes.add(t);
     });
-    // Mark which nodes have active links — forces only push through links
-    meshNodes.forEach(n => { n._hasActiveLinks = activeLinkNodes.has(n.id); });
+
+    // Second pass: node fade, grey, freeze, unfreeze
     nodesArr.forEach(n => {
         if (n.id === meshMyId) return;
         const age = nowTs - n.lastSeen;
-        n.gone = age > NODE_GONE_TIMEOUT_MS;
-        n.stale = n.gone || age > STALE_TIMEOUT_MS;
+        n._hasLinks = activeLinkNodes.has(n.id);
+        n.gone = age > NODE_FADE_END_MS;
+        if (n.gone) { goneNodes.add(n.id); n._fade = 1; return; }
+        // Node fade only after all links are gone: 0 at 30s, 1 at 2.5min
+        n._fade = n._hasLinks ? 0 : Math.max(0, Math.min(1, (age - NODE_FADE_START_MS) / (NODE_FADE_END_MS - NODE_FADE_START_MS)));
+        n.stale = n._hasLinks ? (age > STALE_TIMEOUT_MS) : true;
+        // Freeze linkless, non-gone nodes at outer ring
+        if (!n._hasLinks && !n.gone && !n.pinned && n.fx == null) {
+            const angle = Math.atan2(n.y - cy, n.x - cx) || Math.random() * Math.PI * 2;
+            n.fx = cx + Math.cos(angle) * 310;
+            n.fy = cy + Math.sin(angle) * 310;
+        }
+        // Unfreeze when links come back — node jumps back into simulation
+        if (n._hasLinks && !n.pinned && n.fx != null) {
+            n.fx = null; n.fy = null;
+        }
     });
+    // Mark for forces
+    meshNodes.forEach(n => { n._hasActiveLinks = n._hasLinks || n.id === meshMyId; });
 
     // Subtle dashed hop-distance rings
     const ringsG = meshSvgRoot.select('.mesh-rings');
@@ -722,48 +715,38 @@ function meshD3Update() {
         .attr('stroke-linejoin', 'round');
 
     const linkMerge = linkEnter.merge(linkSel);
-    // Line color: green/yellow/red based on combined RSSI+SNR quality
+    // Line: solid when _fade=0, dashed + fading opacity as _fade→1
     linkMerge.select('line')
-        .attr('stroke', d => {
-            if (isLinkStale(d, nowTs)) return '#D0D7DE';
-            return linkQualityColor(d.rssi, d.snr);
-        })
+        .attr('stroke', d => d._fade > 0 ? '#D0D7DE' : linkQualityColor(d.rssi, d.snr))
         .attr('stroke-width', 2)
-        .attr('stroke-opacity', d => {
-            if (isLinkStale(d, nowTs)) return 0.35;
-            return 0.7;
-        })
-        .attr('stroke-dasharray', d => {
-            if (isLinkStale(d, nowTs)) return '4,6';
-            return null;
-        });
-    // dBm label — darker shade of line color for readability
+        .attr('stroke-opacity', d => Math.max(0, 0.7 * (1 - d._fade)))
+        .attr('stroke-dasharray', d => d._fade > 0 ? '4,6' : null);
+    // dBm label
     linkMerge.select('text.link-dbm')
         .attr('display', d => Number.isFinite(d.rssi) ? null : 'none')
         .attr('fill', d => {
-            if (isLinkStale(d, nowTs)) return '#D0D7DE';
-            // Darken the quality color for readability
+            if (d._fade > 0) return '#D0D7DE';
             const c = linkQualityColor(d.rssi, d.snr);
             return c === '#1A7F37' ? '#0D4A1E' : c === '#D29922' ? '#8B5E00' : '#8B0000';
         })
+        .attr('opacity', d => Math.max(0, 1 - d._fade))
         .text(d => {
             if (!Number.isFinite(d.rssi)) return '';
-            if (isLinkStale(d, nowTs)) return '-';
-            return `${d.rssi}dBm`;
+            return d._fade >= 1 ? '' : `${d.rssi}dBm`;
         });
-    // SNR label — below dBm, bold colour for readability
+    // SNR label
     linkMerge.select('text.link-snr')
         .attr('display', d => Number.isFinite(d.snr) ? null : 'none')
         .attr('fill', d => {
-            if (isLinkStale(d, nowTs)) return '#D0D7DE';
+            if (d._fade > 0) return '#D0D7DE';
             if (d.snr == null) return 'transparent';
             const c = linkQualityColor(d.rssi, d.snr);
             return c === '#1A7F37' ? '#0D4A1E' : c === '#D29922' ? '#8B5E00' : '#8B0000';
         })
+        .attr('opacity', d => Math.max(0, 1 - d._fade))
         .text(d => {
             if (!Number.isFinite(d.snr)) return '';
-            if (isLinkStale(d, nowTs)) return '';
-            return (d.snr != null) ? `SNR${Math.round(d.snr)}` : '';
+            return d._fade >= 1 ? '' : `SNR${Math.round(d.snr)}`;
         });
 
     linkSel.exit().remove();
@@ -850,7 +833,7 @@ function meshD3Update() {
         .attr('fill', d => roleColor(d.role))
         .attr('stroke', '#1F2328')
         .attr('stroke-width', d => d.id === meshMyId ? 3 : 2)
-        .attr('opacity', d => (d.stale && d.id !== meshMyId) ? 0.35 : 1);
+        .attr('opacity', d => Math.max(0.08, 1 - d._fade));
 
     nodeMerge.select('path.selection-ring')
         .attr('d', d => shapePath(d, nodeSize(d) + 8))
@@ -858,8 +841,8 @@ function meshD3Update() {
 
     nodeMerge.select('text.node-label')
         .attr('font-size', d => d.id === meshMyId ? '12px' : '11px')
-        .attr('fill', d => d.id === meshMyId ? '#FFFFFF' : '#FFFFFF')
-        .attr('opacity', d => (d.stale && d.id !== meshMyId) ? 0.35 : 1)
+        .attr('fill', d => '#FFFFFF')
+        .attr('opacity', d => Math.max(0.08, 1 - d._fade))
         .text(d => {
             if (d.id === 0) return '?';
             const roleTag = d.role && d.role !== '?' ? d.role : '';
@@ -868,10 +851,10 @@ function meshD3Update() {
 
     nodeMerge.select('text.node-sublabel')
         .attr('dy', d => (nodeSize(d)) + 14)
-        .attr('opacity', d => (d.stale && d.id !== meshMyId) ? 0.35 : 1)
+        .attr('opacity', d => Math.max(0, 1 - d._fade))
         .text(d => {
             if (d.id === meshMyId) return d.role || 'gateway';
-            if (d.stale) return '-';
+            if (!d._hasLinks && d._fade > 0) return d._fade >= 1 ? '' : 'lost';
             return d.hops > 0 ? `${d.hops}hop` : '';
         });
 
@@ -983,8 +966,7 @@ function meshAddOrUpdate(id, hops, rssi, snr, role) {
         if (role) n.role = role;
     }
 
-    const now = Date.now();
-    const otherCount = [...meshNodes.values()].filter(n => n.id !== meshMyId && (now - n.lastSeen) <= NODE_GONE_TIMEOUT_MS).length;
+    const otherCount = [...meshNodes.values()].filter(n => n.id !== meshMyId && (n._fade || 0) < 1).length;
     document.getElementById('meshNodeCount').innerText = otherCount;
     updateMeshNodeList();
     updateMeshDstSelect();
@@ -998,25 +980,27 @@ function updateMeshNodeList() {
     const now = Date.now();
     meshNodes.forEach(n => {
         if (n.id === meshMyId) return;
-        const age   = Math.round((now - n.lastSeen) / 1000);
-        const stale = (now - n.lastSeen) > STALE_TIMEOUT_MS;
-        const gone  = (now - n.lastSeen) > NODE_GONE_TIMEOUT_MS;
-        const color = roleColor(n.role);
-        const el    = document.createElement('div');
-        el.className = 'mesh-node-row' + (stale ? ' stale-row' : '') + (gone ? ' gone-row' : '');
+        const age      = Math.round((now - n.lastSeen) / 1000);
+        const hasLinks = n._hasLinks;
+        const fade     = n._fade || 0;
+        const gone     = fade >= 1;
+        const color    = roleColor(n.role);
+        const el       = document.createElement('div');
+        el.className = 'mesh-node-row' + (fade > 0 ? ' stale-row' : '') + (gone ? ' gone-row' : '');
         const roleLabel = n.role && n.role !== '?' ? ` ${n.role}` : '';
         let meta;
         if (gone) {
             meta = `lost &nbsp;·&nbsp;${age}s ago`;
-        } else if (stale) {
-            meta = `- &nbsp;·&nbsp;${age}s ago`;
+        } else if (!hasLinks) {
+            meta = `no links &nbsp;·&nbsp;${age}s ago`;
         } else if (n.hops === 0) {
             meta = `${n.rssi} dBm &nbsp;·&nbsp;${age}s ago`;
         } else {
             meta = `${n.hops} hop${n.hops > 1 ? 's' : ''} &nbsp;·&nbsp;${age}s ago`;
         }
+        const opacity = gone ? 0.25 : (fade > 0 ? Math.max(0.4, 1 - fade) : 1);
         el.innerHTML = `
-            <span class="mesh-node-id" style="color:${color};${gone ? 'opacity:0.25' : (stale ? 'opacity:0.4' : '')}">N${n.id}${roleLabel}</span>
+            <span class="mesh-node-id" style="color:${color};opacity:${opacity}">N${n.id}${roleLabel}</span>
             <span class="mesh-node-meta">${meta}</span>`;
         list.appendChild(el);
     });
@@ -1033,10 +1017,9 @@ function updateMeshDstSelect() {
         selfOpt.textContent = `self [N${_serialMyId}]`;
         sel.appendChild(selfOpt);
     }
-    const now = Date.now();
     meshNodes.forEach(n => {
         if (n.id === meshMyId) return;
-        if ((now - n.lastSeen) > NODE_GONE_TIMEOUT_MS) return;
+        if ((n._fade || 0) >= 1) return;
         const opt = document.createElement('option');
         opt.value = String(n.id);
         opt.textContent = `N${n.id}`;
