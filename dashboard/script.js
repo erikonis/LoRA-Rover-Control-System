@@ -392,14 +392,14 @@ function handleMeshNeighbor(data) {
             id: nodeId, hops: 1, rssi: rssiVal, snr: snrVal, msgCount: 0,
             role: role || '?', stale: false,
             x: cx + Math.cos(angle) * 140, y: cy + Math.sin(angle) * 140,
-            vx: 0, vy: 0, lastSeen: Date.now()
+            vx: 0, vy: 0, lastSeen: Date.now(), _lastDirect: Date.now()
         });
         document.getElementById('meshNodeCount').innerText =
             [...meshNodes.keys()].filter(k => k !== meshMyId).length;
         updateMeshDstSelect();
     } else {
         const n = meshNodes.get(nodeId);
-        n.rssi = rssiVal; n.snr = snrVal; n.lastSeen = Date.now();
+        n.rssi = rssiVal; n.snr = snrVal; n.lastSeen = Date.now(); n._lastDirect = Date.now();
         if (role) n.role = role;
     }
 
@@ -616,8 +616,9 @@ function meshD3Update() {
         // hasn't directly heard from in a while.
         const nodeA = meshNodes.get(aId);
         const nodeB = meshNodes.get(bId);
-        const nodeAAge = nodeA && nodeA.id !== meshMyId ? (nowTs - nodeA.lastSeen) : 0;
-        const nodeBAge = nodeB && nodeB.id !== meshMyId ? (nowTs - nodeB.lastSeen) : 0;
+        // Use _lastDirect (real hello/data) for aging, not lastSeen (refreshed by route ads too)
+        const nodeAAge = nodeA && nodeA.id !== meshMyId ? (nowTs - (nodeA._lastDirect || nodeA.lastSeen)) : 0;
+        const nodeBAge = nodeB && nodeB.id !== meshMyId ? (nowTs - (nodeB._lastDirect || nodeB.lastSeen)) : 0;
         const effectiveAge = Math.max(linkAge, nodeAAge, nodeBAge);
         // Link fade: 0=solid, linear 0→1 from LINK_FADE_START_MS to LINK_FADE_END_MS
         const linkFade = Math.max(0, Math.min(1, (effectiveAge - LINK_FADE_START_MS) / (LINK_FADE_END_MS - LINK_FADE_START_MS)));
@@ -961,7 +962,7 @@ function meshAddOrUpdate(id, hops, rssi, snr, role) {
             id, hops, rssi, snr, msgCount: 1, role: role || '?', stale: false,
             x: cx + Math.cos(angle) * dist,
             y: cy + Math.sin(angle) * dist,
-            vx: 0, vy: 0, lastSeen: Date.now(), pinned: false
+            vx: 0, vy: 0, lastSeen: Date.now(), _lastDirect: Date.now(), pinned: false
         });
     } else {
         const n = meshNodes.get(id);
@@ -1110,6 +1111,12 @@ function handleMeshRx(data) {
     document.getElementById('meshMsgCount').innerText = meshMsgCount;
 
     meshAddOrUpdate(src, hops, rssi, snr);
+
+    // Direct contact: mark as genuinely seen (not via relay/route ad)
+    if (hops === 0) {
+        const nd = meshNodes.get(src);
+        if (nd) nd._lastDirect = Date.now();
+    }
 
     // Only draw a direct RF link when the packet arrived with 0 relays.
     // Multi-hop topology is built from MESH_ROUTE events instead.
@@ -1539,6 +1546,8 @@ function _serialMeshSetId(id, role) {
 function _serialMeshNeighbor(nid, rssi, snr, role) {
     if (writeChar) return;
     meshAddOrUpdate(nid, 1, rssi, snr, role);
+    const nd = meshNodes.get(nid);
+    if (nd) nd._lastDirect = Date.now();  // direct hello = real contact
     if (_serialMyId) {
         const a = Math.min(nid, _serialMyId), b = Math.max(nid, _serialMyId);
         meshLinks.set(`${a}-${b}`, { rssi, snr, hops: 0, lastActive: Date.now() });
@@ -1593,6 +1602,8 @@ function _serialMeshData(src, ttl, rssi, snr) {
     if (writeChar) return;
     const hops = TTL_DEFAULT - ttl;
     meshAddOrUpdate(src, hops > 0 ? hops : 1, rssi, (snr != null) ? snr : null);
+    const nd = meshNodes.get(src);
+    if (nd) nd._lastDirect = Date.now();  // direct data = real contact
     meshMsgCount++;
     document.getElementById('meshMsgCount').innerText = meshMsgCount;
 }
