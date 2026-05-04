@@ -152,7 +152,7 @@
     <section id="view-mesh" class="view-section">
         <aside class="glass-sidebar">
             <h2 class="sidebar-title">mesh_network</h2>
-            <p class="sidebar-sub">SF7 · distance-vector routing</p>
+            <p class="sidebar-sub">SF7 · frozen · distance-vector routing</p>
 
             <table class="stats-table" style="margin-bottom:16px;">
                 <tr><td>my_node</td><td id="meshMyNodeId">—</td></tr>
@@ -186,11 +186,8 @@
             <div class="mesh-send-row" style="margin-bottom:16px;align-items:center;gap:6px;">
                 <span style="font-size:10px;color:var(--text-dim);">SF:</span>
                 <span id="meshSfDisplay" style="font-weight:700;font-size:12px;">7</span>
-                <select id="sfSelect" onchange="setSfManual(this.value)" style="font-size:11px;width:60px;">
-                    <option value="AUTO">auto</option>
-                    <option value="7">SF7</option><option value="8">SF8</option>
-                    <option value="9">SF9</option><option value="10">SF10</option>
-                    <option value="11">SF11</option><option value="12">SF12</option>
+                <select id="sfSelect" onchange="setSfManual(this.value)" style="font-size:11px;width:60px;" disabled>
+                    <option value="7" selected>SF7</option>
                 </select>
                 <span style="font-size:10px;color:var(--text-dim);margin-left:4px;">mode:</span>
                 <button type="button" class="btn-secondary small" onclick="_sendTopoCmd('MODE:QUIET')">quiet</button>

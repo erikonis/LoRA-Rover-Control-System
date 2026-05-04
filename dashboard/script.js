@@ -265,14 +265,20 @@ function handleMeshTopology(data) {
         meshGraph.get(a).set(b, { rssi, snr, lastActive: now });
         meshGraph.get(b).set(a, { rssi, snr, lastActive: now });
     }
-    // Ensure all nodes referenced in graph exist in meshNodes
+    // Ensure all nodes referenced in graph exist in meshNodes and stay fresh
     for (const [nid, neighbors] of meshGraph) {
         if (!meshNodes.has(nid)) {
-            meshAddOrUpdate(nid, 1, 0, 0);
+            meshAddOrUpdate(nid, 1, 0, null);
+        } else {
+            meshNodes.get(nid).lastSeen = now;
+            meshNodes.get(nid).stale = false;
         }
         for (const nbrId of neighbors.keys()) {
             if (!meshNodes.has(nbrId)) {
-                meshAddOrUpdate(nbrId, 1, 0, 0);
+                meshAddOrUpdate(nbrId, 1, 0, null);
+            } else {
+                meshNodes.get(nbrId).lastSeen = now;
+                meshNodes.get(nbrId).stale = false;
             }
         }
     }
@@ -282,7 +288,8 @@ function handleMeshTopology(data) {
 
 function handleMeshNodeAdd(nodeId) {
     log(`topology: new node N${nodeId}`);
-    if (!meshNodes.has(nodeId)) meshAddOrUpdate(nodeId, 1, 0, 0);
+    if (!meshNodes.has(nodeId)) meshAddOrUpdate(nodeId, 1, 0, null);
+    else { meshNodes.get(nodeId).lastSeen = Date.now(); meshNodes.get(nodeId).stale = false; }
     meshD3Update();
 }
 
@@ -1278,8 +1285,10 @@ async function _serialReadLoop(reader) {
                     if (!meshGraph.has(nb)) meshGraph.set(nb, new Map());
                     meshGraph.get(na).set(nb, { rssi: r, snr: s, lastActive: Date.now() });
                     meshGraph.get(nb).set(na, { rssi: r, snr: s, lastActive: Date.now() });
-                    if (!meshNodes.has(na)) meshAddOrUpdate(na, 1, 0, 0);
-                    if (!meshNodes.has(nb)) meshAddOrUpdate(nb, 1, 0, 0);
+                    if (!meshNodes.has(na)) meshAddOrUpdate(na, 1, 0, null);
+                    else { meshNodes.get(na).lastSeen = Date.now(); meshNodes.get(na).stale = false; }
+                    if (!meshNodes.has(nb)) meshAddOrUpdate(nb, 1, 0, null);
+                    else { meshNodes.get(nb).lastSeen = Date.now(); meshNodes.get(nb).stale = false; }
                     meshD3Update();
                 }
             });
