@@ -508,12 +508,10 @@ function meshInit() {
         else             return 280 - s * (80/50);           // red → 200–280px
     }
     meshSim = d3.forceSimulation()
-        .force('link', d3.forceLink().id(d => d.id).distance(d => linkDistance(d.rssi, d.snr)).strength(0.5))
-        .force('charge', d3.forceManyBody().strength(d => (d._hasActiveLinks || d.id === meshMyId) ? -120 : 0))
+        .force('link', d3.forceLink().id(d => d.id).distance(d => linkDistance(d.rssi, d.snr)).strength(0.6))
+        .force('charge', d3.forceManyBody().strength(d => (d._hasActiveLinks || d.id === meshMyId) ? -150 : 0))
         .force('collision', d3.forceCollide(40))
-        .force('x', d3.forceX(w / 2).strength(d => (d._hasActiveLinks || d.id === meshMyId) ? 0.02 : 0))
-        .force('y', d3.forceY(h / 2).strength(d => (d._hasActiveLinks || d.id === meshMyId) ? 0.02 : 0))
-        .alphaDecay(0.12)
+        .alphaDecay(0.08)
         .on('tick', meshD3Tick);
 
     meshAnimLoop();
@@ -547,8 +545,6 @@ function meshResize(options = {}) {
         }
         const gw = meshNodes.get(meshMyId);
         if (gw) { gw.x = cx; gw.y = cy; gw.fx = cx; gw.fy = cy; gw.vx = 0; gw.vy = 0; }
-        meshSim.force('x', d3.forceX(cx).strength(d => (d._hasActiveLinks || d.id === meshMyId) ? 0.02 : 0));
-        meshSim.force('y', d3.forceY(cy).strength(d => (d._hasActiveLinks || d.id === meshMyId) ? 0.02 : 0));
         if (heat) meshSim.alpha(Math.max(meshSim.alpha(), 0.04)).restart();
         else meshD3Tick();
     }
@@ -830,7 +826,7 @@ function meshD3Update() {
     // All nodes: role-colored fill, black edges. Gateway: thicker border.
     nodeMerge.select('path.node-shape')
         .attr('d', d => shapePath(d, nodeSize(d)))
-        .attr('fill', d => roleColor(d.role))
+        .attr('fill', d => (d._hasLinks || d.id === meshMyId) ? roleColor(d.role) : '#8C959F')
         .attr('stroke', '#1F2328')
         .attr('stroke-width', d => d.id === meshMyId ? 3 : 2)
         .attr('opacity', d => Math.max(0.08, 1 - d._fade));
