@@ -40,8 +40,8 @@ If you unplug one board and plug in another, the browser may keep a stale rememb
 
 Recommended first setup:
 
-- nRF52840: `node_id = 1`, role `controller`
-- ESP32-S3: `node_id = 2`, role `endpoint`
+- nRF52840: `node_id = 1`, role `C`
+- ESP32-S3: `node_id = 2`, role `E`
 
 ## MG90S Default
 
@@ -58,23 +58,27 @@ The flash buttons write the structured firmware package to the selected `CIRCUIT
 
 - `code.py`
 - `sx1262.py`
-- `hardware/`
-- `software/`
+- `mesh_core.py`
 
-The dashboard patches `GROUP_ID`, `NODE_ID`, `BOARD_PROFILE`, `ROLE`, and `ALLOW_EXTERNAL_COMMANDS` while writing files.
+The dashboard patches `GROUP_ID`, `NODE_ID`, `BOARD_PROFILE`, `ROLE`, `ALLOW_EXTERNAL_COMMANDS`, `REPORT_TOPOLOGY`, and `CONTROLLER_ID` while writing `mesh_core.py`.
 
 Supported roles:
 
-- nRF52840: `controller`, `endpoint`
-- ESP32-S3: `controller`, `relay`, `endpoint`
+- nRF52840: `C` controller, `E` endpoint
+- ESP32-S3: `C` controller, `R` relay, `E` endpoint
 
 Only controller firmware accepts BLE and serial application commands. Relay and endpoint firmware still sends mesh-management packets, but does not originate arbitrary user traffic.
+The dashboard refuses to flash a non-controller with the same `node_id` as the remembered `controller_id`; duplicate node IDs break routing and topology.
 
 If you connect the dashboard to a node over USB serial instead of BLE:
 
 - the mesh send box now falls back to serial transport
 - unicast uses `TO:<dst>:<payload>`
 - selecting `self [N<id>]` sends a local command to that serial-connected node
+
+The mesh graph is damped to avoid idle pulsation. Regular RSSI/topology refreshes should not kick the whole layout. Drag a non-controller node to pin it in place; double-click that node to release it back to the live layout. The controller stays fixed at the center.
+
+The graph uses one link visual model: solid means actively connected, dashed means recently stale/disconnected, and stale links/nodes are removed after about 30 seconds. Link labels stay at the midpoint with dBm above and SNR below.
 
 Endpoint firmware supports addressed commands such as `CAPS?`, `PING`, and `SERVO:<angle>`. The default MG90S PWM signal pin is configured in `toDevice/software/config.py` as `ENDPOINT_SERVO_PIN = "D7"`.
 
@@ -113,9 +117,9 @@ should print lines like:
 === mesh boot ===
 mesh imports ok
 lora ok  912.0 MHz  SF7
-Node 2 role=endpoint board=esp32_sx1262 freq=912.0MHz SF7
-MESH_INFO:NODE_ID:2|SF:7|ROLE:endpoint|BOARD:esp32_sx1262|GID:13|FREQ:912.0
-TX H N2
+Node 2 role=E board=esp32_sx1262 freq=912.0MHz SF7
+MESH_INFO:NODE_ID:2|SF:7|ROLE:E|BOARD:esp32_sx1262|GID:13|FREQ:912.0
+TX_H N2|E|SF7
 TX R mid=1
 ```
 

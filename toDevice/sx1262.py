@@ -299,8 +299,12 @@ class SX1262:
         self._write(bytearray([_WRITE_BUF, 0x00]) + bytearray(data))
         self._cmd(_SET_PKT_PARAMS, 0x00, 0x08, 0x00, len(data) & 0xFF, 0x01, 0x00)
 
+        tx_ticks = min(round(int(timeout_ms) * 1000 / 15.625), 0xFFFFFF)
         self._tx_mode()
-        self._cmd(_SET_TX, 0x00, 0x00, 0x00)   # no timeout — TxDone fires when done
+        self._cmd(_SET_TX,
+                  (tx_ticks >> 16) & 0xFF,
+                  (tx_ticks >> 8) & 0xFF,
+                  tx_ticks & 0xFF)
 
         irq = self._poll_irq(_IRQ_TX_DONE | _IRQ_TIMEOUT, timeout_ms)
 
@@ -314,6 +318,7 @@ class SX1262:
             self._force_standby()
 
         if not irq or (irq & _IRQ_TIMEOUT):
+            self._force_standby()
             raise RuntimeError("SX1262 TX timeout")
 
     def _force_standby(self):
