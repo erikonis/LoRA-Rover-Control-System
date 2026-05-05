@@ -247,10 +247,13 @@ function handleControlData(e) {
     if (msg.startsWith("MESH_PING:"))   { /* heartbeat — silent */ return; }
     if (msg.startsWith("MESH_ERR:"))    { handleMeshErr(msg.substring(9)); return; }
     if (msg.startsWith("MESH_DROP:"))   { log("node_drop: " + msg.substring(10)); return; }
+    if (msg.startsWith("MESH_TOPO:"))     { handleMeshTopology(msg.substring(10)); return; }
+    if (msg.startsWith("MESH_LINK:"))     { handleMeshLink(msg.substring(10)); return; }
     if (msg.startsWith("MESH_TOPOLOGY:")) { handleMeshTopology(msg.substring(13)); return; }
     if (msg.startsWith("MESH_NODE_ADD:")) { handleMeshNodeAdd(parseInt(msg.substring(14))); return; }
     if (msg.startsWith("MESH_NODE_REMOVE:")) { handleMeshNodeRemove(parseInt(msg.substring(17))); return; }
-    if (msg.startsWith("MESH_SF:"))         { updateSfDisplay(parseInt(msg.substring(8))); return; }
+    if (msg.startsWith("MESH_SF:"))           { updateSfDisplay(parseInt(msg.substring(8))); return; }
+    if (msg.startsWith("MESH_ROUTING_MODE:")) { updateRoutingModeButtons(parseInt(msg.substring(18))); return; }
 
     log("rx: " + msg);
 }
@@ -258,6 +261,22 @@ function handleControlData(e) {
 function handleMeshErr(text) {
     const err = String(text || '');
     log("node_error: " + err);
+    const rerr = err.match(/^RERR:(\d+)$/);
+    if (rerr) {
+        const brokenDst = rerr[1];
+        const selected = _selectedControlEndpoint();
+        if (selected && String(selected.id) === brokenDst && (_ctlPending || _ctlAutoChain)) {
+            _ctlPending = false;
+            _ctlAutoChain = false;
+            _ctlMotion = null;
+            if (_ctlAckTimer) { clearTimeout(_ctlAckTimer); _ctlAckTimer = null; }
+            if (_ctlAckWait && _ctlAckWait.timer) { clearTimeout(_ctlAckWait.timer); _ctlAckWait = null; }
+            ctlLog('relay RERR: no route to N' + brokenDst + '; waypoint chain cancelled', 'ack-err');
+            updateControlMap();
+            updateWaypointList();
+        }
+        return;
+    }
     const noRoute = err.match(/^NO_ROUTE:(\d+)$/);
     if (!noRoute) return;
     const failedDst = noRoute[1];
@@ -331,6 +350,20 @@ function handleMeshTopology(data) {
     }
     meshD3Update();
     addMeshLog(`topology: ${edges.length} edges`, 'rt');
+}
+
+function handleMeshLink(data) {
+    const now = Date.now();
+    const parts = data.split(',').map(Number);
+    const a = parts[0], b = parts[1], rssi = parts[2], snr = parts[3] ?? null;
+    if (!Number.isFinite(a) || !Number.isFinite(b) || a === b) return;
+    if (!meshGraph.has(a)) meshGraph.set(a, new Map());
+    if (!meshGraph.has(b)) meshGraph.set(b, new Map());
+    meshGraph.get(a).set(b, { rssi, snr, lastActive: now, missedAt: null });
+    meshGraph.get(b).set(a, { rssi, snr, lastActive: now, missedAt: null });
+    meshEnsureTopologyNode(a, 1);
+    meshEnsureTopologyNode(b, 1);
+    meshD3Update();
 }
 
 function handleMeshNodeAdd(nodeId) {
@@ -1347,6 +1380,25 @@ async function _sendTopoCmd(cmd) {
     }
 }
 
+// ── Routing mode control ─────────────────────────────────────────────────────
+
+async function setRoutingMode(mode) {
+    if (writeChar) {
+        await send(`ROUTING:${mode}`);
+    } else if (_serialWriter && _serialMyId) {
+        await _serialWriter.write(`CMD:ROUTING:${mode}\n`);
+    }
+    updateRoutingModeButtons(mode);
+}
+
+function updateRoutingModeButtons(mode) {
+    const b1 = document.getElementById('routingBtn1');
+    const b2 = document.getElementById('routingBtn2');
+    if (!b1 || !b2) return;
+    b1.classList.toggle('active-mode', mode === 1 || mode === '1');
+    b2.classList.toggle('active-mode', mode === 2 || mode === '2');
+}
+
 // ── SF control ──────────────────────────────────────────────────────────────
 
 function setSfManual(value) {
@@ -1940,7 +1992,7 @@ function updateFlashButtonLabel() {
 }
 
 const STRUCTURED_FW_FILES = [
-    ['../toDevice/sx1262.py',    'sx1262.py'],
+    ['../toDevice/sx1262.mpy',   'sx1262.mpy', 'binary'],
     ['../toDevice/mesh_core.py', 'mesh_core.py'],
     ['../toDevice/code.py',      'code.py'],
 ];
@@ -2057,9 +2109,13 @@ async function flashDevice(board) {
     try {
         // ── Fetch firmware files ───────────────────────────────────────────────
         log(`[Flash ${label}] Fetching firmware (G${settings.groupId}, N${settings.nodeId})…`);
-        const firmware = await Promise.all(STRUCTURED_FW_FILES.map(async ([source, target]) => {
+        const firmware = await Promise.all(STRUCTURED_FW_FILES.map(async ([source, target, mode]) => {
             const resp = await fetch(source);
             if (!resp.ok) throw new Error(`Cannot fetch ${source} (${resp.status})`);
+            if (mode === 'binary') {
+                const buf = await resp.arrayBuffer();
+                return [target, buf, 'binary'];
+            }
             const text = await resp.text();
             return [target, patchFirmwareSettings(target, text, settings)];
         })).then(orderFirmwareForWrite);
@@ -2068,11 +2124,11 @@ async function flashDevice(board) {
         const destDir = await resolveFlashDirectory(board, label);
 
         // ── Write files (3 files to root, no subdirectories) ──────────────────
-        for (const [target, text] of firmware) {
+        for (const [target, content, mode] of firmware) {
             log(`[Flash ${label}] Writing ${target}…`);
             const fh = await destDir.getFileHandle(target, { create: true });
             const wr = await fh.createWritable();
-            await wr.write(text);
+            await wr.write(content);  // ArrayBuffer or string — both accepted by createWritable
             await wr.close();
         }
 
@@ -3291,6 +3347,7 @@ document.addEventListener('DOMContentLoaded', () => {
     updateFlashButtonLabel();
     _refreshDriveStatus('nrf');
     _refreshDriveStatus('esp32');
+    updateRoutingModeButtons(2); // Set RSSI as default routing mode
     ensureMonitorPlaceholder(
         document.getElementById('serialRawLog'),
         '// raw USB serial output appears here after you connect a board'
