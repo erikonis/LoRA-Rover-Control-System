@@ -292,34 +292,38 @@ class SX1262:
         Recovers radio to standby on any failure so subsequent operations succeed.
         Raises RuntimeError on hardware timeout.
         """
-        self._rx_active = False
-        self._clr_irq()
-        self._set_irq(_IRQ_TX_DONE | _IRQ_TIMEOUT)
-
-        self._write(bytearray([_WRITE_BUF, 0x00]) + bytearray(data))
-        self._cmd(_SET_PKT_PARAMS, 0x00, 0x08, 0x00, len(data) & 0xFF, 0x01, 0x00)
-
-        tx_ticks = min(round(int(timeout_ms) * 1000 / 15.625), 0xFFFFFF)
-        self._tx_mode()
-        self._cmd(_SET_TX,
-                  (tx_ticks >> 16) & 0xFF,
-                  (tx_ticks >> 8) & 0xFF,
-                  tx_ticks & 0xFF)
-
-        irq = self._poll_irq(_IRQ_TX_DONE | _IRQ_TIMEOUT, timeout_ms)
-
-        # Always clean up — even if TX timed out, radio may still be busy.
-        # Use try/except so a stuck BUSY doesn't skip the recovery path.
         try:
-            self._rx_mode()
+            self._rx_active = False
             self._clr_irq()
-        except RuntimeError:
-            # BUSY is stuck high — force radio back to standby via raw SPI
-            self._force_standby()
+            self._set_irq(_IRQ_TX_DONE | _IRQ_TIMEOUT)
 
-        if not irq or (irq & _IRQ_TIMEOUT):
+            self._write(bytearray([_WRITE_BUF, 0x00]) + bytearray(data))
+            self._cmd(_SET_PKT_PARAMS, 0x00, 0x08, 0x00, len(data) & 0xFF, 0x01, 0x00)
+
+            tx_ticks = min(round(int(timeout_ms) * 1000 / 15.625), 0xFFFFFF)
+            self._tx_mode()
+            self._cmd(_SET_TX,
+                      (tx_ticks >> 16) & 0xFF,
+                      (tx_ticks >> 8) & 0xFF,
+                      tx_ticks & 0xFF)
+
+            irq = self._poll_irq(_IRQ_TX_DONE | _IRQ_TIMEOUT, timeout_ms)
+
+            # Always clean up — even if TX timed out, radio may still be busy.
+            # Use try/except so a stuck BUSY doesn't skip the recovery path.
+            try:
+                self._rx_mode()
+                self._clr_irq()
+            except RuntimeError:
+                # BUSY is stuck high — force radio back to standby via raw SPI
+                self._force_standby()
+
+            if not irq or (irq & _IRQ_TIMEOUT):
+                self._force_standby()
+                raise RuntimeError("SX1262 TX timeout")
+        except RuntimeError:
             self._force_standby()
-            raise RuntimeError("SX1262 TX timeout")
+            raise
 
     def _force_standby(self):
         """Recover radio from a stuck-BUSY state. Tries graceful standby first,
