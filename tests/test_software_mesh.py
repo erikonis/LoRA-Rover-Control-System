@@ -4,6 +4,8 @@ import os
 import sys
 import time
 import unittest
+from io import StringIO
+from contextlib import redirect_stdout
 
 ROOT = os.path.dirname(os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(ROOT, "toDevice"))
@@ -256,6 +258,55 @@ class GadgetEndpointTests(unittest.TestCase):
         self.assertTrue(endpoint.on_local_command("DEBUG:ON:1", mesh))
         self.assertTrue(endpoint.debug_enabled)
         self.assertEqual(endpoint.debug_target, 1)
+
+    def test_endpoint_control_command_is_echoed_and_acked(self):
+        radio = FakeRadio()
+        endpoint = GadgetEndpoint()
+        mesh = MeshNetwork(2, radio, endpoint=endpoint)
+        mesh.routes.update(1, 1, advertised_hops=0, link_rssi=-70, now_s=1)
+        buf = StringIO()
+        with redirect_stdout(buf):
+            radio.inbox.append(b"D:1:2:2:9:4:F:500")
+            mesh.poll_radio()
+        self.assertIn("F:500", buf.getvalue())
+        self.assertTrue(any(pkt.endswith(b"ACK:CTRL:F:500") for pkt, _ in radio.sent))
+
+    def test_endpoint_local_control_command_is_supported(self):
+        radio = FakeRadio()
+        endpoint = GadgetEndpoint()
+        mesh = MeshNetwork(2, radio, endpoint=endpoint)
+        buf = StringIO()
+        with redirect_stdout(buf):
+            self.assertTrue(endpoint.on_local_command("H:135", mesh))
+        out = buf.getvalue()
+        self.assertIn("H:135", out)
+        self.assertIn("ACK:CTRL:H:135", out)
+
+    def test_endpoint_tagged_control_is_deduplicated(self):
+        radio = FakeRadio()
+        endpoint = GadgetEndpoint()
+        mesh = MeshNetwork(2, radio, endpoint=endpoint)
+        mesh.routes.update(1, 1, advertised_hops=0, link_rssi=-70, now_s=1)
+        buf = StringIO()
+        with redirect_stdout(buf):
+            radio.inbox.append(b"D:1:2:2:9:4:CTRL:77:F:500")
+            mesh.poll_radio()
+            radio.inbox.append(b"D:1:2:2:10:4:CTRL:77:F:500")
+            mesh.poll_radio()
+        out = buf.getvalue()
+        self.assertEqual(sum(1 for line in out.splitlines() if line.strip() == "SIM:CMD:77:F:500"), 1)
+        self.assertEqual(sum(1 for pkt, _ in radio.sent if pkt.endswith(b"ACK:CTRL:CTRL:77:F:500")), 0)
+
+    def test_endpoint_tagged_control_acks_only_after_sim_ack(self):
+        radio = FakeRadio()
+        endpoint = GadgetEndpoint()
+        mesh = MeshNetwork(2, radio, endpoint=endpoint)
+        mesh.routes.update(1, 1, advertised_hops=0, link_rssi=-70, now_s=1)
+        radio.inbox.append(b"D:1:2:2:9:4:CTRL:88:F:500")
+        mesh.poll_radio()
+        self.assertFalse(any(pkt.endswith(b"ACK:CTRL:CTRL:88:F:500") for pkt, _ in radio.sent))
+        endpoint.on_local_command("SIM:ACK:88", mesh)
+        self.assertTrue(any(pkt.endswith(b"ACK:CTRL:CTRL:88:F:500") for pkt, _ in radio.sent))
 
 
 if __name__ == "__main__":
