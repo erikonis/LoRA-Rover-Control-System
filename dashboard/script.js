@@ -1439,6 +1439,7 @@ async function _serialReadLoop(reader) {
                 const dlv = parsed.match(/DELIVER\s+(\w)\s+N(\d+)→N(\d+)\s+'?(.*?)'?\s*$/);
                 if (dlv) {
                     const _src = parseInt(dlv[2]), _dst = parseInt(dlv[3]);
+                    _ctlConsumeAck(_src, dlv[4]);
                     addSerialChatBubble(dlv[4], 'in', _dst === 0 ? 0 : _src);
                 }
 
@@ -1480,6 +1481,9 @@ async function _serialReadLoop(reader) {
                 // RX D format: "RX D N4→N3→N1 mid=5 ttl=4 rssi=-80 snr=13.0 'payload'"
                 const mD = parsed.match(/RX D N(\d+)→(?:N(\d+)→)?N(\d+)\s+mid=\d+\s+ttl=(\d+)\s+rssi=(-?\d+)\s+snr=([-\d.]+)/);
                 if (mD) _serialMeshData(parseInt(mD[1]), parseInt(mD[4]), parseInt(mD[5]), parseFloat(mD[6]));
+
+                const mDAck = parsed.match(/RX D N(\d+)→(?:N(\d+)→)?N(\d+)\s+mid=\d+\s+ttl=\d+\s+rssi=-?\d+\s+snr=[-\d.]+\s+'(.*?)'/);
+                if (mDAck) _ctlConsumeAck(parseInt(mDAck[1]), mDAck[4]);
 
                 // RX D with WELCOME payload
                 const mDw = parsed.match(/RX D N(\d+).*?'WELCOME:(\w)'/);
@@ -2130,6 +2134,7 @@ const CTL_VIEW_W = 700;
 const CTL_VIEW_H = 560;
 const CTL_GRID = 40;
 const CTL_FRESH_ENDPOINT_MS = STALE_TIMEOUT_MS;
+const CTL_SIM_FPS = 60;
 let _waypoints  = [];         // pending world targets: {x,y,bearing,distance,speed}
 let _ctlTrail   = [];         // completed simulated segments
 let _ctlPending = false;
@@ -2141,6 +2146,8 @@ let _ctlHoverWp = -1, _ctlDragWp = -1, _ctlDragMoved = false;
 let _ctlPointerStart = null;
 let _ctlLastMove = null;
 let _ctlAckWait = null;
+let _ctlCmdSeq = 0;
+let _ctlCancelRequested = false;
 
 function initControlTab() {
     drawCompass();
@@ -2228,14 +2235,16 @@ async function _ctlSendEndpointCommand(dst, cmd, mirrorLog = true) {
 function _ctlConsumeAck(src, payload) {
     if (!_ctlAckWait) return false;
     if (String(src) !== String(_ctlAckWait.dst)) return false;
-    if (payload === ('ACK:CTRL:' + _ctlAckWait.cmd)) {
+    if (payload === ('ACK:CTRL:' + _ctlAckWait.wrapped) || payload === ('ACK:CTRL:' + _ctlAckWait.cmd)) {
         const wait = _ctlAckWait;
         _ctlAckWait = null;
         if (wait.timer) clearTimeout(wait.timer);
         wait.resolve(payload);
         return true;
     }
-    if (payload === ('ERROR:CTRL:' + _ctlAckWait.cmd) || payload === 'ERROR:ENDPOINT:UNSUPPORTED') {
+    if (payload === ('ERROR:CTRL:' + _ctlAckWait.wrapped) ||
+        payload === ('ERROR:CTRL:' + _ctlAckWait.cmd) ||
+        payload === 'ERROR:ENDPOINT:UNSUPPORTED') {
         const wait = _ctlAckWait;
         _ctlAckWait = null;
         if (wait.timer) clearTimeout(wait.timer);
@@ -2245,26 +2254,79 @@ function _ctlConsumeAck(src, payload) {
     return false;
 }
 
+function _ctlConfiguredRetryCount() {
+    const input = document.getElementById('controlRetryCount');
+    const value = input ? parseInt(input.value || '3', 10) : 3;
+    return Math.max(1, Math.min(10, Number.isFinite(value) ? value : 3));
+}
+
+function _ctlWrapCommand(cmd) {
+    _ctlCmdSeq = (_ctlCmdSeq + 1) % 1000000;
+    return 'CTRL:' + String(_ctlCmdSeq) + ':' + String(cmd);
+}
+
+function cancelControlSends() {
+    _ctlCancelRequested = true;
+    _ctlPending = false;
+    _ctlAutoChain = false;
+    _ctlMotion = null;
+    if (_ctlAckTimer) { clearTimeout(_ctlAckTimer); _ctlAckTimer = null; }
+    if (_ctlAckWait) {
+        const wait = _ctlAckWait;
+        _ctlAckWait = null;
+        if (wait.timer) clearTimeout(wait.timer);
+        if (wait.reject) wait.reject(new Error('cancelled'));
+    }
+    ctlLog('control send cancelled', 'ack-err');
+    updateControlMap();
+    updateWaypointList();
+}
+
 async function _ctlSendEndpointCommandAwaitAck(dst, cmd, timeoutMs = 4500) {
     if (_ctlAckWait) {
         ctlLog('control busy: waiting for previous ACK', 'ack-err');
         return false;
     }
-    const sent = await _ctlSendEndpointCommand(dst, cmd);
-    if (!sent) return false;
-    try {
-        await new Promise((resolve, reject) => {
-            const timer = setTimeout(() => {
-                if (_ctlAckWait && _ctlAckWait.timer === timer) _ctlAckWait = null;
-                reject(new Error('ACK timeout for ' + cmd));
-            }, timeoutMs);
-            _ctlAckWait = { dst: String(dst), cmd: String(cmd), resolve, reject, timer };
-        });
-        return true;
-    } catch (e) {
-        ctlLog((e && e.message) ? e.message : ('ACK failed for ' + cmd), 'ack-err');
-        return false;
+    _ctlCancelRequested = false;
+    const wrapped = _ctlWrapCommand(cmd);
+    const maxAttempts = _ctlConfiguredRetryCount();
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        if (_ctlCancelRequested) {
+            ctlLog('cancelled ' + cmd, 'ack-err');
+            return false;
+        }
+        if (attempt > 1) ctlLog('retry ' + attempt + '/' + maxAttempts + ' ' + cmd, 'ack-pending');
+        const sent = await _ctlSendEndpointCommand(dst, wrapped, false);
+        if (!sent) return false;
+        addMeshLog('-> rover [' + dst + ']: "' + cmd + '"' + (attempt > 1 ? ' retry ' + attempt : ''), 'tx');
+        try {
+            await new Promise((resolve, reject) => {
+                const timer = setTimeout(() => {
+                    if (_ctlAckWait && _ctlAckWait.timer === timer) _ctlAckWait = null;
+                    reject(new Error('ACK timeout for ' + cmd));
+                }, timeoutMs);
+                _ctlAckWait = {
+                    dst: String(dst),
+                    cmd: String(cmd),
+                    wrapped: String(wrapped),
+                    resolve,
+                    reject,
+                    timer
+                };
+            });
+            return true;
+        } catch (e) {
+            if (_ctlCancelRequested) {
+                ctlLog('cancelled ' + cmd, 'ack-err');
+                return false;
+            }
+            if (attempt >= maxAttempts) {
+                ctlLog((e && e.message) ? e.message : ('ACK failed for ' + cmd), 'ack-err');
+                return false;
+            }
+        }
     }
+    return false;
 }
 
 // ── Compass ──────────────────────────────────────────────────────────────
@@ -2459,7 +2521,7 @@ function _ctlWrapDelta(from, to, minValue, maxValue) {
 }
 
 function _ctlSpeedPxPerSec(speed = _ctlSpeed) {
-    return Math.max(1, Number(speed || 0) * CTL_GRID);
+    return Math.max(1, Number(speed || 0) * CTL_SIM_FPS);
 }
 
 function _ctlPlanOrigin() {
@@ -2975,6 +3037,14 @@ async function sendRoverCmd(cmd) {
     return true;
 }
 
+async function sendTurnLeft() {
+    await sendRoverCmd('H:' + _ctlNormBearing(_ctlBearing - 15).toFixed(1));
+}
+
+async function sendTurnRight() {
+    await sendRoverCmd('H:' + _ctlNormBearing(_ctlBearing + 15).toFixed(1));
+}
+
 function _isControlLocked() {
     return !_controlSendTarget().ok;
 }
@@ -3172,6 +3242,8 @@ window.resetControlSim = resetControlSim;
 window.removeWaypoint = removeWaypoint;
 window.clearWaypoints = clearWaypoints;
 window.sendRoverCmd = sendRoverCmd;
+window.sendTurnLeft = sendTurnLeft;
+window.sendTurnRight = sendTurnRight;
 window.sendCurrentBearing = sendCurrentBearing;
 window.sendCurrentSpeed = sendCurrentSpeed;
 window.sendFwd = sendFwd;
@@ -3179,6 +3251,7 @@ window.sendBack = sendBack;
 window.sendNextWaypoint = sendNextWaypoint;
 window.sendAllWaypoints = sendAllWaypoints;
 window.toggleWaypoints = toggleWaypoints;
+window.cancelControlSends = cancelControlSends;
 
 // Hook into existing updateMeshDstSelect to also refresh control dest
 const _origUpdateMeshDstSelect = updateMeshDstSelect;

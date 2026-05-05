@@ -267,13 +267,20 @@
 
                 <!-- Direct command buttons -->
                 <div class="control-actions">
-                    <button type="button" class="btn-secondary small rover-send" onclick="sendRoverCmd('L')">turn L</button>
-                    <button type="button" class="btn-secondary small rover-send" onclick="sendRoverCmd('R')">turn R</button>
+                    <button type="button" class="btn-secondary small rover-send" onclick="sendTurnLeft()">turn L</button>
+                    <button type="button" class="btn-secondary small rover-send" onclick="sendTurnRight()">turn R</button>
                     <button type="button" class="btn-danger small rover-send" onclick="sendRoverCmd('S')">stop</button>
                 </div>
                 <div class="control-actions" style="margin-top:4px;">
                     <button type="button" class="btn-primary small rover-send" onclick="sendCurrentBearing()">send bearing</button>
                     <button type="button" class="btn-primary small rover-send" onclick="sendCurrentSpeed()">send speed</button>
+                </div>
+                <div class="field" style="margin-top:6px;">
+                    <label>retries / cancel</label>
+                    <div style="display:flex;gap:4px;align-items:center;">
+                        <input type="number" id="controlRetryCount" value="3" min="1" max="10" style="width:72px;">
+                        <button type="button" class="btn-secondary small" onclick="cancelControlSends()">cancel</button>
+                    </div>
                 </div>
 
                 <!-- FWD / BACK with time or distance -->
