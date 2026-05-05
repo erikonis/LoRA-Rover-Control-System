@@ -314,21 +314,28 @@
             <!-- right: grid map + waypoints -->
             <main class="control-main">
                 <div class="control-map-wrap">
-                    <canvas id="controlMap" width="700" height="560"></canvas>
+                    <canvas id="controlMap" width="780" height="560"></canvas>
                     <div class="map-overlay" id="mapOverlay">
                         <span>select an endpoint to begin</span>
                     </div>
                 </div>
-                <div class="waypoint-bar">
-                    <button type="button" class="btn-secondary small" id="btnToggleWaypoints" onclick="toggleWaypoints()">waypoints ▾</button>
-                    <button type="button" class="btn-secondary small" onclick="addWaypoint()">+ add</button>
-                    <button type="button" class="btn-secondary small" onclick="clearWaypoints()">clear</button>
-                    <span style="flex:1;"></span>
-                    <button type="button" class="btn-primary small rover-send" id="btnSendNext" onclick="sendNextWaypoint()">send next</button>
-                    <button type="button" class="btn-primary small rover-send" id="btnSendAll" onclick="sendAllWaypoints()">send all</button>
+                <div class="control-footer-panel" id="waypointPanel">
+                    <div class="waypoint-bar">
+                        <button type="button" class="btn-secondary small" id="btnToggleWaypoints" onclick="toggleWaypoints()">waypoints ▾</button>
+                        <button type="button" class="btn-secondary small" onclick="addWaypoint()">+ add</button>
+                        <button type="button" class="btn-secondary small" onclick="clearWaypoints()">clear</button>
+                        <span style="flex:1;"></span>
+                        <button type="button" class="btn-primary small rover-send" id="btnSendNext" onclick="sendNextWaypoint()">send next</button>
+                        <button type="button" class="btn-primary small rover-send" id="btnSendAll" onclick="sendAllWaypoints()">send all</button>
+                    </div>
+                    <div id="waypointList" class="waypoint-list"></div>
                 </div>
-                <div id="waypointList" class="waypoint-list"></div>
-                <div id="ackLog" class="ack-log"></div>
+                <div class="control-footer-panel" id="ackPanel">
+                    <div class="waypoint-bar">
+                        <button type="button" class="btn-secondary small" id="btnToggleAckLog" onclick="toggleAckLog()">control log ▾</button>
+                    </div>
+                    <div id="ackLog" class="ack-log"></div>
+                </div>
             </main>
         </div>
     </section>

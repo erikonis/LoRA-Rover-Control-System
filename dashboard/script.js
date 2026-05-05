@@ -1236,6 +1236,7 @@ const CONTROL_PAYLOAD_PREFIXES = [
     'CMD:', 'ENDPOINT:', 'SERVO:', 'CAPS?', 'PING',
     'F', 'B', 'L', 'R', 'S', '+', '-',
     'H:', 'V:', 'HEADING:', 'SPEED:', 'FWD:', 'BACK:',
+    'MOVE:', 'REV:', 'CTRL:',
 ];
 
 function isControlPayload(text) {
@@ -2129,8 +2130,8 @@ async function loraParrotTest() {
 let _ctlBearing = 0;          // compass bearing: 0=N, 90=E, 180=S, 270=W
 let _ctlSpeed   = 2.5;        // movement speed in grid cells per second
 let _ctlRoverX  = 0, _ctlRoverY = 0;  // world coordinates: +X east, +Y north
-let _ctlMapW = 700, _ctlMapH = 560, _ctlMapReady = false;
-const CTL_VIEW_W = 700;
+let _ctlMapW = 780, _ctlMapH = 560, _ctlMapReady = false;
+const CTL_VIEW_W = 780;
 const CTL_VIEW_H = 560;
 const CTL_GRID = 40;
 const CTL_FRESH_ENDPOINT_MS = STALE_TIMEOUT_MS;
@@ -2426,14 +2427,9 @@ function _ctlResizeCanvas() {
     const wrap = canvas.parentElement;
     if (!wrap) return canvas;
     const wrapW = Math.max(320, Math.floor(wrap.clientWidth || canvas.clientWidth || CTL_VIEW_W));
-    const wrapH = Math.max(240, Math.floor(wrap.clientHeight || canvas.clientHeight || CTL_VIEW_H));
-    const aspect = CTL_VIEW_W / CTL_VIEW_H;
-    let cssW = wrapW;
-    let cssH = Math.round(cssW / aspect);
-    if (cssH > wrapH) {
-        cssH = wrapH;
-        cssW = Math.round(cssH * aspect);
-    }
+    const scale = Math.min(1, wrapW / CTL_VIEW_W);
+    const cssW = Math.round(CTL_VIEW_W * scale);
+    const cssH = Math.round(CTL_VIEW_H * scale);
     const nextW = CTL_VIEW_W;
     const nextH = CTL_VIEW_H;
     const dpr = Math.max(1, window.devicePixelRatio || 1);
@@ -2970,6 +2966,15 @@ function toggleWaypoints() {
     btn.textContent = open ? 'waypoints ▸' : 'waypoints ▾';
 }
 
+function toggleAckLog() {
+    const log = document.getElementById('ackLog');
+    const btn = document.getElementById('btnToggleAckLog');
+    if (!log || !btn) return;
+    const open = log.style.display !== 'none';
+    log.style.display = open ? 'none' : '';
+    btn.textContent = open ? 'control log ▸' : 'control log ▾';
+}
+
 function updateWaypointList() {
     const list = document.getElementById('waypointList');
     if (!list) return;
@@ -3082,8 +3087,7 @@ async function sendFwd() {
     const unit = document.getElementById('fwdUnit')?.value || 'time';
     let px = amt;
     if (unit === 'dist') {
-        const ms = Math.round((amt / _ctlSpeedPxPerSec()) * 1000);
-        if (!await sendRoverCmd('F:' + ms)) return;
+        if (!await sendRoverCmd('MOVE:' + Math.round(amt))) return;
     } else {
         if (!await sendRoverCmd('F:' + amt)) return;
         px = Math.round(_ctlSpeedPxPerSec() * (amt / 1000));
@@ -3096,8 +3100,7 @@ async function sendBack() {
     const unit = document.getElementById('backUnit')?.value || 'time';
     let px = amt;
     if (unit === 'dist') {
-        const ms = Math.round((amt / _ctlSpeedPxPerSec()) * 1000);
-        if (!await sendRoverCmd('B:' + ms)) return;
+        if (!await sendRoverCmd('REV:' + Math.round(amt))) return;
     } else {
         if (!await sendRoverCmd('B:' + amt)) return;
         px = Math.round(_ctlSpeedPxPerSec() * (amt / 1000));
@@ -3173,7 +3176,7 @@ async function _executeWaypoint(idx) {
         'H:' + bearing.toFixed(1),
         'V:' + speed.toFixed(1),
     ];
-    if (durationMs > 0) cmds.push('F:' + durationMs);
+    if (distance > 0) cmds.push('MOVE:' + Math.round(distance));
     _ctlPending = true;
     updateControlMap();
     updateWaypointList();
@@ -3213,13 +3216,25 @@ async function _sendCmdChain(dst, cmds, i, done) {
         return;
     }
     _ctlApplyRoverCommand(cmd);
-    if (cmd.startsWith('F:')) {
+    if (cmd.startsWith('F:') || cmd.startsWith('MOVE:')) {
         const movingWp = _waypoints[0];
-        if (movingWp) _ctlStartMotion(_ctlRoverX, _ctlRoverY, movingWp.x, movingWp.y, 0, parseInt(cmd.slice(2)) || 180);
+        if (movingWp) {
+            let animMs = 180;
+            if (cmd.startsWith('F:')) animMs = parseInt(cmd.slice(2)) || 180;
+            else animMs = Math.max(180, Math.round((movingWp.distance / _ctlSpeedPxPerSec(movingWp.speed || _ctlSpeed)) * 1000));
+            _ctlStartMotion(_ctlRoverX, _ctlRoverY, movingWp.x, movingWp.y, 0, animMs);
+        }
     }
     let waitMs = 300; // default: turn/speed set
     if (cmd.startsWith('F:')) waitMs = parseInt(cmd.slice(2)) + 100;
     if (cmd.startsWith('B:')) waitMs = parseInt(cmd.slice(2)) + 100;
+    if (cmd.startsWith('MOVE:')) {
+        const movingWp = _waypoints[0];
+        waitMs = movingWp ? Math.max(300, Math.round((movingWp.distance / _ctlSpeedPxPerSec(movingWp.speed || _ctlSpeed)) * 1000) + 100) : 300;
+    }
+    if (cmd.startsWith('REV:')) {
+        waitMs = Math.max(300, Math.round((Math.abs(parseFloat(cmd.slice(4)) || 0) / _ctlSpeedPxPerSec()) * 1000) + 100);
+    }
     ctlLog('  ack ' + cmd + ' (wait ' + waitMs + 'ms)', 'ack-ok');
     _ctlAckTimer = setTimeout(() => { void _sendCmdChain(dst, cmds, i + 1, done); }, waitMs);
 }
@@ -3251,6 +3266,7 @@ window.sendBack = sendBack;
 window.sendNextWaypoint = sendNextWaypoint;
 window.sendAllWaypoints = sendAllWaypoints;
 window.toggleWaypoints = toggleWaypoints;
+window.toggleAckLog = toggleAckLog;
 window.cancelControlSends = cancelControlSends;
 
 // Hook into existing updateMeshDstSelect to also refresh control dest
