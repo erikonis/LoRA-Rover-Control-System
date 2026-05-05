@@ -78,7 +78,7 @@ If you connect the dashboard to a node over USB serial instead of BLE:
 
 The mesh graph is damped to avoid idle pulsation. Regular RSSI/topology refreshes should not kick the whole layout. Drag a non-controller node to pin it in place; double-click that node to release it back to the live layout. The controller stays fixed at the center.
 
-The graph uses one link visual model: solid means actively connected, dashed means recently stale/disconnected, and stale links/nodes are removed after about 30 seconds. Link labels stay at the midpoint with dBm above and SNR below.
+The graph uses one link visual model: solid means actively connected, dashed means recently missed/stale/disconnected. A missed topology edge turns dashed immediately and fades for 30 seconds while still holding layout position. A node with no live solid links turns grey; after its visible links disappear it parks outside the rings and fades out until removal at 2.5 minutes. Link labels stay at the midpoint with dBm above and SNR below.
 
 Endpoint firmware supports addressed commands such as `CAPS?`, `PING`, and `SERVO:<angle>`. The default MG90S PWM signal pin is configured in `toDevice/software/config.py` as `ENDPOINT_SERVO_PIN = "D7"`.
 

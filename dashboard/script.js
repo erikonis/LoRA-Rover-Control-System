@@ -256,36 +256,40 @@ function handleControlData(e) {
 
 function handleMeshTopology(data) {
     const now = Date.now();
-    meshGraph.clear();
     if (data === 'none') {
+        meshGraph.forEach(neighbors => {
+            neighbors.forEach(info => {
+                if (info.missedAt == null) info.missedAt = now;
+            });
+        });
         meshD3Update();
         addMeshLog('topology: 0 edges', 'rt');
         return;
     }
     const edges = data.split(';').filter(Boolean);
+    const reported = new Set();
     for (const edge of edges) {
         const parts = edge.split(',').map(Number);
         const a = parts[0], b = parts[1], rssi = parts[2], snr = parts[3] ?? null;
+        if (!Number.isFinite(a) || !Number.isFinite(b) || a === b) continue;
+        reported.add(meshEdgeKey(a, b));
         if (!meshGraph.has(a)) meshGraph.set(a, new Map());
         if (!meshGraph.has(b)) meshGraph.set(b, new Map());
-        meshGraph.get(a).set(b, { rssi, snr, lastActive: now });
-        meshGraph.get(b).set(a, { rssi, snr, lastActive: now });
+        meshGraph.get(a).set(b, { rssi, snr, lastActive: now, missedAt: null });
+        meshGraph.get(b).set(a, { rssi, snr, lastActive: now, missedAt: null });
     }
-    // Ensure all nodes referenced in graph exist in meshNodes and stay fresh
-    for (const [nid, neighbors] of meshGraph) {
-        if (!meshNodes.has(nid)) {
-            meshAddOrUpdate(nid, 1, 0, null);
-        } else {
-            meshNodes.get(nid).lastSeen = now;
-            meshNodes.get(nid).stale = false;
-        }
-        for (const nbrId of neighbors.keys()) {
-            if (!meshNodes.has(nbrId)) {
-                meshAddOrUpdate(nbrId, 1, 0, null);
-            } else {
-                meshNodes.get(nbrId).lastSeen = now;
-                meshNodes.get(nbrId).stale = false;
+    meshGraph.forEach((neighbors, a) => {
+        neighbors.forEach((info, b) => {
+            if (!reported.has(meshEdgeKey(a, b)) && info.missedAt == null) {
+                info.missedAt = now;
             }
+        });
+    });
+    // Ensure referenced nodes exist, but do not count topology mentions as direct live presence.
+    for (const [nid, neighbors] of meshGraph) {
+        meshEnsureTopologyNode(nid, 1);
+        for (const nbrId of neighbors.keys()) {
+            meshEnsureTopologyNode(nbrId, 1);
         }
     }
     meshD3Update();
@@ -294,8 +298,7 @@ function handleMeshTopology(data) {
 
 function handleMeshNodeAdd(nodeId) {
     log(`topology: new node N${nodeId}`);
-    if (!meshNodes.has(nodeId)) meshAddOrUpdate(nodeId, 1, 0, null);
-    else { meshNodes.get(nodeId).lastSeen = Date.now(); meshNodes.get(nodeId).stale = false; }
+    meshEnsureTopologyNode(nodeId, 1);
     meshD3Update();
 }
 
@@ -317,58 +320,29 @@ function handleMeshRoute(data) {
     const hopsNum = parseInt(hops);
     addMeshLog(`route N${dest}: next=N${nh} hops=${hops}`, 'rt');
 
-    const svgEl = document.getElementById('meshSvg');
-    const cx = svgEl ? (svgEl.clientWidth  || 600) / 2 : 300;
-    const cy = svgEl ? (svgEl.clientHeight || 400) / 2 : 200;
-
-    // Ensure dest node exists at correct hop distance
-    if (!meshNodes.has(destId)) {
-        const angle = Math.random() * Math.PI * 2;
-        const dist  = 100 + hopsNum * 80 + Math.random() * 30;
-        meshNodes.set(destId, {
-            id: destId, hops: hopsNum, rssi: 0, snr: 0, msgCount: 0, stale: false,
-            x: cx + Math.cos(angle) * dist, y: cy + Math.sin(angle) * dist,
-            vx: 0, vy: 0, lastSeen: Date.now()
-        });
-    } else {
-        const n = meshNodes.get(destId);
-        n.hops = hopsNum;
-        n.lastSeen = Date.now();
-        n.stale = false;
-        n.gone = false;
-    }
+    meshEnsureTopologyNode(destId, hopsNum);
 
     // Ensure relay (nh) node exists if not gateway
     if (nhId !== meshMyId) {
-        if (!meshNodes.has(nhId)) {
-            const angle = Math.random() * Math.PI * 2;
-            const dist  = 100 + (hopsNum - 1) * 80 + Math.random() * 30;
-            meshNodes.set(nhId, {
-                id: nhId, hops: hopsNum - 1, rssi: 0, snr: 0, msgCount: 0, stale: false,
-                x: cx + Math.cos(angle) * dist, y: cy + Math.sin(angle) * dist,
-                vx: 0, vy: 0, lastSeen: Date.now()
-            });
-        } else {
-            const n = meshNodes.get(nhId);
-            if (hopsNum - 1 < (n.hops || 99)) n.hops = hopsNum - 1;
-            n.lastSeen = Date.now();
-            n.stale = false;
-            n.gone = false;
-        }
+        meshEnsureTopologyNode(nhId, Math.max(1, hopsNum - 1));
     }
 
-    // Direct route ads have dest == next_hop. Draw local <-> dest, never dest <-> dest.
-    const linkAId = destId === nhId ? meshMyId : destId;
-    const linkBId = destId === nhId ? destId : nhId;
-    const lkA = Math.min(linkAId, linkBId), lkB = Math.max(linkAId, linkBId);
-    const existing = meshLinks.get(`${lkA}-${lkB}`);
-    meshLinks.set(`${lkA}-${lkB}`, {
-        rssi: existing ? existing.rssi : 0,
-        snr:  existing ? existing.snr  : null,
-        sf:   existing ? existing.sf   : undefined,
-        hops: 1,
-        lastActive: Date.now()
-    });
+    // Only direct route ads represent a physical live local link. Multi-hop
+    // route-table entries update reachability/hops, while physical relay links
+    // come from topology snapshots so stale edges can fade correctly.
+    if (destId === nhId) {
+        meshMarkDirectNode(destId, 0, null, null, 1);
+        const key = meshEdgeKey(destId, meshMyId);
+        const existing = meshLinks.get(key);
+        meshLinks.set(key, {
+            rssi: existing ? existing.rssi : 0,
+            snr:  existing ? existing.snr  : null,
+            sf:   existing ? existing.sf   : undefined,
+            hops: 0,
+            lastActive: Date.now(),
+            missedAt: null
+        });
+    }
 
     updateMeshNodeList();
     updateMeshDstSelect();
@@ -384,29 +358,16 @@ function handleMeshNeighbor(data) {
     const role    = parts[3] || null;
 
     // Ensure node exists (direct neighbor = 1 hop)
-    const svgEl = document.getElementById('meshSvg');
-    const cx = svgEl ? (svgEl.clientWidth  || 600) / 2 : 300;
-    const cy = svgEl ? (svgEl.clientHeight || 400) / 2 : 200;
-    if (!meshNodes.has(nodeId)) {
-        const angle = Math.random() * Math.PI * 2;
-        meshNodes.set(nodeId, {
-            id: nodeId, hops: 1, rssi: rssiVal, snr: snrVal, msgCount: 0,
-            role: role || '?', stale: false,
-            x: cx + Math.cos(angle) * 140, y: cy + Math.sin(angle) * 140,
-            vx: 0, vy: 0, lastSeen: Date.now(), _lastDirect: Date.now()
-        });
+    const existed = meshNodes.has(nodeId);
+    meshMarkDirectNode(nodeId, rssiVal, snrVal, role, 1);
+    if (!existed) {
         document.getElementById('meshNodeCount').innerText =
             [...meshNodes.keys()].filter(k => k !== meshMyId).length;
         updateMeshDstSelect();
-    } else {
-        const n = meshNodes.get(nodeId);
-        n.rssi = rssiVal; n.snr = snrVal; n.lastSeen = Date.now(); n._lastDirect = Date.now();
-        if (role) n.role = role;
     }
 
     // Always create/update the direct link
-    const lkA = Math.min(nodeId, meshMyId), lkB = Math.max(nodeId, meshMyId);
-    meshLinks.set(`${lkA}-${lkB}`, { rssi: rssiVal, snr: snrVal, hops: 0, lastActive: Date.now() });
+    meshLinks.set(meshEdgeKey(nodeId, meshMyId), { rssi: rssiVal, snr: snrVal, hops: 0, lastActive: Date.now(), missedAt: null });
 
     updateMeshNodeList();
     meshD3Update();
@@ -439,6 +400,9 @@ let _meshLastSize = { w: 0, h: 0 };
 
 // SF → link color (green=best, red=worst)
 const STALE_TIMEOUT_MS = 12000;  // node considered stale after 12s no contact
+const LINK_FADE_START_MS = 12000; // ordinary stale links turn dashed after 12s
+const LINK_FADE_END_MS   = 30000; // dashed links fade out and disappear after 30s
+const NODE_FADE_END_MS   = 150000; // disconnected nodes fade out after 2.5m
 
 // Combined link quality — lower score = worse link. Uses both RSSI and SNR.
 // RSSI: 0 (≤-120) to 90 (>-30). SNR: 0 (≤-15) to 35 (>20).
@@ -464,6 +428,45 @@ function roleColor(role) {
         case 'R': return '#1A7F37';  // green — relay
         default:  return '#8C959F';  // gray — unknown
     }
+}
+
+function meshEdgeKey(a, b) {
+    return `${Math.min(a, b)}-${Math.max(a, b)}`;
+}
+
+function meshEnsureTopologyNode(id, hops = 1, role = null) {
+    if (!Number.isFinite(id) || id === meshMyId) return;
+    if (!meshNodes.has(id)) {
+        meshAddOrUpdate(id, hops, 0, null, role || undefined);
+        const n = meshNodes.get(id);
+        if (n) {
+            n._lastDirect = null;
+            if (n._disconnectedSince == null) n._disconnectedSince = Date.now();
+        }
+    } else {
+        const n = meshNodes.get(id);
+        if (hops < (n.hops || 99)) n.hops = hops;
+        if (role) n.role = role;
+        n.gone = false;
+    }
+}
+
+function meshMarkDirectNode(id, rssi = 0, snr = null, role = null, hops = 1) {
+    if (!Number.isFinite(id) || id === meshMyId) return;
+    if (!meshNodes.has(id)) {
+        meshAddOrUpdate(id, hops, rssi, snr, role || undefined);
+    }
+    const n = meshNodes.get(id);
+    if (!n) return;
+    n.hops = Math.min(hops, n.hops || hops);
+    if (Number.isFinite(rssi)) n.rssi = rssi;
+    if (snr != null && Number.isFinite(snr)) n.snr = snr;
+    if (role) n.role = role;
+    n.lastSeen = Date.now();
+    n._lastDirect = Date.now();
+    n._disconnectedSince = null;
+    n.stale = false;
+    n.gone = false;
 }
 
 function meshInit() {
@@ -582,100 +585,114 @@ function meshD3Update() {
     const gw = meshNodes.get(meshMyId);
     if (gw && gw.fx == null) { gw.x = cx; gw.y = cy; gw.fx = cx; gw.fy = cy; gw.vx = 0; gw.vy = 0; }
 
-    // ── Link / node lifecycle timeouts ──────────────────────────────────────
-    const LINK_FADE_START_MS = 12000;   // 12s:  link turns dashed
-    const LINK_FADE_END_MS   = 30000;   // 30s:  link fully transparent, removed
-    const NODE_FADE_START_MS = 30000;   // 30s:  node starts fading (after links gone)
-    const NODE_FADE_END_MS   = 150000;  // 2.5m: node fully transparent, removed
-
     const nowTs = Date.now();
     const goneNodes = new Set();
 
     // First pass: basic age properties
     nodesArr.forEach(n => {
         if (n.id === meshMyId) {
-            n.lastSeen = nowTs; n.stale = false; n.gone = false; n._fade = 0; n._hasLinks = true;
+            n.lastSeen = nowTs; n.stale = false; n.gone = false; n._fade = 0;
+            n._hasLinks = true; n._hasVisibleLinks = true; n._disconnectedSince = null;
             return;
         }
-        n._fade = 0; n._hasLinks = false;
+        n._fade = 0; n._hasLinks = false; n._hasVisibleLinks = false;
     });
 
     // Build links — include fading links (within LINK_FADE_END_MS), skip fully expired
     const linkByKey = new Map();
     function addConnectionLink(aId, bId, info, sourceKind) {
         if (aId === bId) return;
-        const linkAge = nowTs - info.lastActive;
-        if (linkAge > LINK_FADE_END_MS) return;            // fully expired
+        const nodeA = meshNodes.get(aId);
+        const nodeB = meshNodes.get(bId);
+        if (!nodeA || !nodeB || nodeA.gone || nodeB.gone) return;
+        const missedAge = info.missedAt != null ? (nowTs - info.missedAt) : null;
+        const normalAge = nowTs - (info.lastActive || nowTs);
+        const expired = missedAge != null
+            ? missedAge > LINK_FADE_END_MS
+            : normalAge > LINK_FADE_END_MS;
+        if (expired) return;
         if (goneNodes.has(aId) || goneNodes.has(bId)) return;
-        const key = `${Math.min(aId, bId)}-${Math.max(aId, bId)}`;
+        const key = meshEdgeKey(aId, bId);
         const existing = linkByKey.get(key);
         if (existing && existing.lastActive >= info.lastActive) return;
         const linkSnr = info.snr != null ? info.snr
             : (meshNodes.get(aId)?.snr ?? meshNodes.get(bId)?.snr ?? null);
-        // Effective age: max of link's own age and each endpoint node's age.
-        // Prevents "ghost" links where a relay reports a node the controller
-        // hasn't directly heard from in a while.
-        const nodeA = meshNodes.get(aId);
-        const nodeB = meshNodes.get(bId);
-        // Use _lastDirect (real hello/data) for aging, not lastSeen (refreshed by route ads too)
-        const nodeAAge = nodeA && nodeA.id !== meshMyId ? (nowTs - (nodeA._lastDirect || nodeA.lastSeen)) : 0;
-        const nodeBAge = nodeB && nodeB.id !== meshMyId ? (nowTs - (nodeB._lastDirect || nodeB.lastSeen)) : 0;
-        const effectiveAge = Math.max(linkAge, nodeAAge, nodeBAge);
-        // Link fade: 0=solid, linear 0→1 from LINK_FADE_START_MS to LINK_FADE_END_MS
-        const linkFade = Math.max(0, Math.min(1, (effectiveAge - LINK_FADE_START_MS) / (LINK_FADE_END_MS - LINK_FADE_START_MS)));
+        const linkFade = missedAge != null
+            ? Math.max(0.01, Math.min(1, missedAge / LINK_FADE_END_MS))
+            : Math.max(0, Math.min(1, (normalAge - LINK_FADE_START_MS) / (LINK_FADE_END_MS - LINK_FADE_START_MS)));
+        const live = linkFade <= 0;
         linkByKey.set(key, {
             source: aId, target: bId,
             rssi: info.rssi, snr: linkSnr, sf: info.sf,
             hops: info.hops || 0, lastActive: info.lastActive,
             kind: sourceKind || 'connection',
-            _fade: linkFade
+            _fade: linkFade,
+            _live: live
         });
     }
     meshLinks.forEach((link, key) => {
         const [aId, bId] = key.split('-').map(Number);
         if (aId === bId) { meshLinks.delete(key); return; }
+        if (link.missedAt != null && nowTs - link.missedAt > LINK_FADE_END_MS) { meshLinks.delete(key); return; }
+        if (link.missedAt == null && nowTs - (link.lastActive || 0) > LINK_FADE_END_MS) { meshLinks.delete(key); return; }
         addConnectionLink(aId, bId, link, 'route');
     });
     meshGraph.forEach((neighbors, srcId) => {
         neighbors.forEach((info, nbrId) => {
+            if (info.missedAt != null && nowTs - info.missedAt > LINK_FADE_END_MS) {
+                neighbors.delete(nbrId);
+                return;
+            }
             addConnectionLink(srcId, nbrId, info, 'topology');
         });
+        if (neighbors.size === 0) meshGraph.delete(srcId);
     });
     const linksArr = [...linkByKey.values()];
 
-    // Which nodes have at least one non-expired link (< LINK_FADE_END_MS)?
-    const activeLinkNodes = new Set();
+    // Visible dashed links keep the topology stable until their 30s countdown ends.
+    // Only live solid links keep nodes colored/connected.
+    const visibleLinkNodes = new Set();
+    const liveLinkNodes = new Set();
     linksArr.forEach(link => {
         const s = typeof link.source === 'object' ? link.source.id : link.source;
         const t = typeof link.target === 'object' ? link.target.id : link.target;
-        activeLinkNodes.add(s); activeLinkNodes.add(t);
+        visibleLinkNodes.add(s); visibleLinkNodes.add(t);
+        if (link._live) { liveLinkNodes.add(s); liveLinkNodes.add(t); }
     });
 
     // Second pass: node fade, grey, freeze, unfreeze
     nodesArr.forEach(n => {
         if (n.id === meshMyId) return;
-        const age = nowTs - n.lastSeen;
-        n._hasLinks = activeLinkNodes.has(n.id);
-        n.gone = age > NODE_FADE_END_MS;
+        n._hasLinks = liveLinkNodes.has(n.id);
+        n._hasVisibleLinks = visibleLinkNodes.has(n.id);
+        if (n._hasLinks) {
+            n._disconnectedSince = null;
+            n.gone = false;
+            n._fade = 0;
+            n.stale = false;
+        } else {
+            if (n._disconnectedSince == null) n._disconnectedSince = nowTs;
+            const disconnectedAge = nowTs - n._disconnectedSince;
+            n.gone = disconnectedAge > NODE_FADE_END_MS;
+            n._fade = Math.max(0, Math.min(1, disconnectedAge / NODE_FADE_END_MS));
+            n.stale = true;
+        }
         if (n.gone) { goneNodes.add(n.id); n._fade = 1; return; }
-        // Node fade only after all links are gone: 0 at 30s, 1 at 2.5min
-        n._fade = n._hasLinks ? 0 : Math.max(0, Math.min(1, (age - NODE_FADE_START_MS) / (NODE_FADE_END_MS - NODE_FADE_START_MS)));
-        n.stale = n._hasLinks ? (age > STALE_TIMEOUT_MS) : true;
-        // Freeze only nodes that PREVIOUSLY had links and lost them.
-        // Brand-new nodes without links are not frozen — they stay where placed.
-        if (!n._hasLinks && !n.gone && !n.pinned && n.fx == null && n._wasLinked) {
+        // Freeze only after all visible links are gone. While dashed links are
+        // fading, they still hold the topology in place.
+        if (!n._hasVisibleLinks && !n.gone && !n.pinned && n.fx == null && n._wasLinked) {
             const angle = Math.atan2(n.y - cy, n.x - cx) || Math.random() * Math.PI * 2;
             n.fx = cx + Math.cos(angle) * 310;
             n.fy = cy + Math.sin(angle) * 310;
         }
-        if (n._hasLinks) { n._wasLinked = true; }
-        // Unfreeze when links come back — node jumps back into simulation
+        if (n._hasVisibleLinks) { n._wasLinked = true; }
+        // Unfreeze when a live link comes back — node jumps back into the layout
         if (n._hasLinks && !n.pinned && n.fx != null) {
             n.fx = null; n.fy = null;
         }
     });
     // Mark for forces
-    meshNodes.forEach(n => { n._hasActiveLinks = n._hasLinks || n.id === meshMyId; });
+    meshNodes.forEach(n => { n._hasActiveLinks = n._hasVisibleLinks || n.id === meshMyId; });
 
     // Subtle dashed hop-distance rings
     const ringsG = meshSvgRoot.select('.mesh-rings');
@@ -731,7 +748,7 @@ function meshD3Update() {
         .attr('stroke-dasharray', d => d._fade > 0 ? '4,6' : null);
     // dBm label
     linkMerge.select('text.link-dbm')
-        .attr('display', d => Number.isFinite(d.rssi) ? null : 'none')
+        .attr('display', d => d._live && Number.isFinite(d.rssi) ? null : 'none')
         .attr('fill', d => {
             if (d._fade > 0) return '#D0D7DE';
             const c = linkQualityColor(d.rssi, d.snr);
@@ -744,7 +761,7 @@ function meshD3Update() {
         });
     // SNR label
     linkMerge.select('text.link-snr')
-        .attr('display', d => Number.isFinite(d.snr) ? null : 'none')
+        .attr('display', d => d._live && Number.isFinite(d.snr) ? null : 'none')
         .attr('fill', d => {
             if (d._fade > 0) return '#D0D7DE';
             if (d.snr == null) return 'transparent';
@@ -877,8 +894,7 @@ function meshD3Update() {
     if (layoutChanged) {
         meshSim.alpha(Math.max(meshSim.alpha(), 0.14)).restart();
     } else {
-        // Data-only update (RSSI/SNR changed) — gentle nudge so link distances update
-        meshSim.alpha(Math.max(meshSim.alpha(), 0.05)).restart();
+        meshD3Tick();
     }
 }
 
@@ -1113,25 +1129,26 @@ function handleMeshRx(data) {
     meshMsgCount++;
     document.getElementById('meshMsgCount').innerText = meshMsgCount;
 
-    meshAddOrUpdate(src, hops, rssi, snr);
-
-    // Direct contact: mark as genuinely seen (not via relay/route ad)
     if (hops === 0) {
+        meshMarkDirectNode(src, rssi, snr, null, 1);
+    } else {
+        meshEnsureTopologyNode(src, hops);
         const nd = meshNodes.get(src);
-        if (nd) nd._lastDirect = Date.now();
+        if (nd) {
+            nd.rssi = rssi;
+            nd.snr = snr;
+        }
     }
 
     // Only draw a direct RF link when the packet arrived with 0 relays.
     // Multi-hop topology is built from MESH_ROUTE events instead.
     if (hops === 0) {
-        const lkA = Math.min(src, meshMyId), lkB = Math.max(src, meshMyId);
-        const ex = meshLinks.get(`${lkA}-${lkB}`) || {};
-        meshLinks.set(`${lkA}-${lkB}`, { rssi, snr, sf: ex.sf, hops: 0, lastActive: Date.now() });
+        const key = meshEdgeKey(src, meshMyId);
+        const ex = meshLinks.get(key) || {};
+        meshLinks.set(key, { rssi, snr, sf: ex.sf, hops: 0, lastActive: Date.now(), missedAt: null });
     } else {
-        // Update RSSI on the dest end of an existing route link if present
-        const lkA = Math.min(src, meshMyId), lkB = Math.max(src, meshMyId);
-        const ex = meshLinks.get(`${lkA}-${lkB}`);
-        if (ex) { ex.rssi = rssi; ex.snr = snr; ex.lastActive = Date.now(); }
+        const ex = meshLinks.get(meshEdgeKey(src, meshMyId));
+        if (ex) { ex.rssi = rssi; ex.snr = snr; }
     }
 
     // Particle from src to my node
@@ -1192,11 +1209,14 @@ async function sendMesh() {
     const sel = document.getElementById('meshDstSelect');
     const dst = sel ? sel.value : '0';
     if (!allowAddressedControl(dst, msg)) return;
+    const meshConvId = (dst === '0' || dst === 'self') ? 0 : parseInt(dst);
     input.value = '';
 
     if (writeChar) {
         if (dst === '0') await send('SEND_MESH:' + msg);
         else await send(`SEND_NODE:${dst}:${msg}`);
+        addMeshLog(`→ BLE ${dst === '0' ? '[broadcast]' : `[N${dst}]`} "${msg}"`, 'tx');
+        mirrorSerialOutgoingBubble(msg, Number.isFinite(meshConvId) ? meshConvId : 0);
         return;
     }
     if (_serialWriter) {
@@ -1208,15 +1228,7 @@ async function sendMesh() {
         else await _serialWriter.write(`TO:${dst}:${msg}\n`);
         const serialCmd = dst === '0' || dst === 'self' ? msg : `TO:${dst}:${msg}`;
         addMeshLog(`→ serial: "${serialCmd}"`, 'tx');
-        // Mirror as chat bubble in serial page (save/restore active conv)
-        const meshConvId = (dst === '0' || dst === 'self') ? 0 : parseInt(dst);
-        if (typeof _serialEnsureConv === 'function') _serialEnsureConv(meshConvId);
-        if (typeof addSerialChatBubble === 'function') {
-            const prevConv = _serialActiveConv;
-            _serialActiveConv = meshConvId;
-            addSerialChatBubble(msg, 'out');
-            _serialActiveConv = prevConv;
-        }
+        mirrorSerialOutgoingBubble(msg, Number.isFinite(meshConvId) ? meshConvId : 0);
         return;
     }
     log('No active BLE or serial transport.');
@@ -1229,36 +1241,27 @@ function selectedMeshDestination() {
 
 async function sendEndpointDebug(action) {
     const dst = selectedMeshDestination();
-    if (dst === '0') {
-        log('Select a specific endpoint node before sending debug commands.');
+    if (dst === '0' || dst === 'self') {
+        log('debug: select a specific endpoint node first (current: ' + dst + ')');
         return;
     }
-    let payload = `ENDPOINT:DEBUG:${action}`;
+    let payload = 'ENDPOINT:DEBUG:' + action;
     if (action === 'ON') {
         const target = meshMyId && meshMyId > 0 ? meshMyId : 1;
-        payload += `:${target}`;
+        payload += ':' + target;
     }
-    addMeshLog(`→ CTRL [N${dst}] "${payload}"`, 'tx');
+    log('debug: sending ' + payload + ' to N' + dst);
     if (writeChar) {
-        await send(`SEND_NODE:${dst}:${payload}`);
+        await send('SEND_NODE:' + dst + ':' + payload);
         return;
     }
     if (_serialWriter) {
         if (!_serialMyId) {
-            log('Serial connected, but mesh app is not detected yet. Wait for "Node ..." or "TX H ..." before debug commands.');
+            log('Serial connected, but mesh app not detected yet');
             return;
         }
-        const localSelf = dst === 'self' || (_serialMyId && String(dst) === String(_serialMyId));
-        if (localSelf) {
-            const localCmd = action === 'ON'
-                ? `DEBUG:ON:${meshMyId && meshMyId > 0 ? meshMyId : 1}`
-                : `DEBUG:${action}`;
-            await _serialWriter.write(localCmd + '\n');
-            addMeshLog(`→ serial: "${localCmd}"`, 'tx');
-        } else {
-            await _serialWriter.write(`TO:${dst}:${payload}\n`);
-            addMeshLog(`→ serial: "TO:${dst}:${payload}"`, 'tx');
-        }
+        await _serialWriter.write('TO:' + dst + ':' + payload + '\n');
+        addMeshLog('-> debug [N' + dst + ']: "' + payload + '"', 'tx');
         return;
     }
     log('No active BLE or serial transport.');
@@ -1332,8 +1335,8 @@ async function connectSerial() {
         _serialReadLoop(_serialReader);
 
         document.getElementById('serialSendRow').style.display = 'flex';
-        document.getElementById('serialBtn').textContent = 'disconnect_serial';
-        document.getElementById('serialBtn').onclick = disconnectSerial;
+        document.getElementById('serialBtn').textContent = 'disconnect_usb';
+        document.getElementById('serialBtn').onclick = serialTabToggle;
         _serialTabSetUI(true);
         log('ESP32 serial connected (TX + RX)');
         appendMonitorLine(document.getElementById('serialRawLog'), 'serial connected', '', 300);
@@ -1422,8 +1425,8 @@ async function _serialReadLoop(reader) {
                 if (mNb) _serialMeshNeighbor(parseInt(mNb[1]), parseInt(mNb[2]), parseFloat(mNb[3]));
 
                 // RX R format: "RX R N1←N2 hops=1 mid=3 →nh=N1 total=1 [NEW]" or "[known]"
-                const mR = parsed.match(/RX R N(\d+)←N\d+\s+hops=\d+\s+mid=\d+\s+→nh=N(\d+)\s+total=(\d+)\s+\[(?:NEW|known)\]/);
-                if (mR) _serialMeshRoute(parseInt(mR[1]), parseInt(mR[2]), parseInt(mR[3]));
+                const mR = parsed.match(/RX R N(\d+)←N(\d+)\s+hops=\d+\s+mid=\d+\s+→nh=N(\d+)\s+total=(\d+)\s+\[(?:NEW|known)\]/);
+                if (mR) _serialMeshRoute(parseInt(mR[1]), parseInt(mR[3]), parseInt(mR[4]), parseInt(mR[2]));
 
                 const mRt = parsed.match(/^ROUTE:N(\d+)\|NH:N(\d+)\|HOPS:(\d+)/);
                 if (mRt) _serialMeshRoute(parseInt(mRt[1]), parseInt(mRt[2]), parseInt(mRt[3]));
@@ -1457,12 +1460,10 @@ async function _serialReadLoop(reader) {
                     const s = mTe[4] != null ? parseFloat(mTe[4]) : null;
                     if (!meshGraph.has(na)) meshGraph.set(na, new Map());
                     if (!meshGraph.has(nb)) meshGraph.set(nb, new Map());
-                    meshGraph.get(na).set(nb, { rssi: r, snr: s, lastActive: Date.now() });
-                    meshGraph.get(nb).set(na, { rssi: r, snr: s, lastActive: Date.now() });
-                    if (!meshNodes.has(na)) meshAddOrUpdate(na, 1, 0, null);
-                    else { meshNodes.get(na).lastSeen = Date.now(); meshNodes.get(na).stale = false; }
-                    if (!meshNodes.has(nb)) meshAddOrUpdate(nb, 1, 0, null);
-                    else { meshNodes.get(nb).lastSeen = Date.now(); meshNodes.get(nb).stale = false; }
+                    meshGraph.get(na).set(nb, { rssi: r, snr: s, lastActive: Date.now(), missedAt: null });
+                    meshGraph.get(nb).set(na, { rssi: r, snr: s, lastActive: Date.now(), missedAt: null });
+                    meshEnsureTopologyNode(na, 1);
+                    meshEnsureTopologyNode(nb, 1);
                     meshD3Update();
                 }
                 } catch (err) {
@@ -1483,7 +1484,7 @@ async function disconnectSerial() {
     try { if (port)   await port.close();     } catch (e) { /* ignore */ }
     document.getElementById('serialSendRow').style.display = 'none';
     const btn = document.getElementById('serialBtn');
-    if (btn) { btn.textContent = 'Connect Serial'; btn.onclick = connectSerial; }
+    if (btn) { btn.textContent = 'connect_usb'; btn.onclick = serialTabToggle; }
     _serialTabSetUI(false);
     log('ESP32 serial disconnected');
     appendMonitorLine(document.getElementById('serialRawLog'), 'serial disconnected', '', 300);
@@ -1522,7 +1523,7 @@ function _serialMeshSetId(id, role) {
             if (role != null) n.role = role;
             meshD3Update();
         }
-        return;
+        if (n && meshMyId === id) return;
     }
     if (role != null) _serialMyRole = role;
     if (_serialMyId === id) {
@@ -1535,7 +1536,7 @@ function _serialMeshSetId(id, role) {
             n.gone = false;
             meshD3Update();
         }
-        return;
+        if (n && meshMyId === id) return;
     }
     _serialMyId = id;
     if (writeChar) return; // BLE active — it owns the viz
@@ -1557,12 +1558,9 @@ function _serialMeshSetId(id, role) {
 
 function _serialMeshNeighbor(nid, rssi, snr, role) {
     if (writeChar) return;
-    meshAddOrUpdate(nid, 1, rssi, snr, role);
-    const nd = meshNodes.get(nid);
-    if (nd) nd._lastDirect = Date.now();  // direct hello = real contact
+    meshMarkDirectNode(nid, rssi, snr, role, 1);
     if (_serialMyId) {
-        const a = Math.min(nid, _serialMyId), b = Math.max(nid, _serialMyId);
-        meshLinks.set(`${a}-${b}`, { rssi, snr, hops: 0, lastActive: Date.now() });
+        meshLinks.set(meshEdgeKey(nid, _serialMyId), { rssi, snr, hops: 0, lastActive: Date.now(), missedAt: null });
         meshD3Update();
     }
 }
@@ -1573,51 +1571,54 @@ function _serialMeshUpdateRole(nid, role) {
     if (n && role) { n.role = role; meshD3Update(); }
 }
 
-function _serialMeshRoute(orig, nh, totalHops) {
+function _serialMeshRoute(orig, nh, totalHops, fwd = null) {
     if (writeChar) return;
-    if (!meshNodes.has(orig)) meshAddOrUpdate(orig, totalHops, 0, 0);
-    else {
-        const n = meshNodes.get(orig);
-        n.hops = totalHops;
-        n.lastSeen = Date.now();
-        n.stale = false;
-        n.gone = false;
+    meshEnsureTopologyNode(orig, totalHops);
+    if (_serialMyId && nh !== _serialMyId) {
+        meshEnsureTopologyNode(nh, Math.max(1, totalHops - 1));
     }
-    if (_serialMyId && nh !== _serialMyId && !meshNodes.has(nh))
-        meshAddOrUpdate(nh, Math.max(1, totalHops - 1), 0, 0);
-    else if (_serialMyId && nh !== _serialMyId) {
-        const n = meshNodes.get(nh);
-        if (n) {
-            if (Math.max(1, totalHops - 1) < (n.hops || 99)) n.hops = Math.max(1, totalHops - 1);
-            n.lastSeen = Date.now();
-            n.stale = false;
-            n.gone = false;
-        }
+    if (_serialMyId && fwd != null && fwd !== _serialMyId) {
+        meshMarkDirectNode(fwd, 0, null, null, 1);
     }
 
     // Direct route ads are reported as orig == next_hop. Draw local <-> orig,
     // not a self-link at orig, otherwise labels render on top of the node.
-    const linkAId = orig === nh ? meshMyId : orig;
-    const linkBId = orig === nh ? orig : nh;
-    const a = Math.min(linkAId, linkBId), b = Math.max(linkAId, linkBId);
-    const existing = meshLinks.get(`${a}-${b}`);
-    meshLinks.set(`${a}-${b}`, {
-        rssi: existing ? existing.rssi : 0,
-        snr:  existing ? existing.snr  : null,
-        hops: totalHops - 1,
-        lastActive: Date.now()
-    });
+    if (orig === nh && (fwd == null || fwd === orig)) {
+        meshMarkDirectNode(orig, 0, null, null, 1);
+        const key = meshEdgeKey(meshMyId, orig);
+        const existing = meshLinks.get(key);
+        meshLinks.set(key, {
+            rssi: existing ? existing.rssi : 0,
+            snr:  existing ? existing.snr  : null,
+            hops: 0,
+            lastActive: Date.now(),
+            missedAt: null
+        });
+    }
     updateMeshNodeList(); updateMeshDstSelect(); meshD3Update();
 }
 
 function _serialMeshData(src, ttl, rssi, snr) {
     if (writeChar) return;
     const hops = TTL_DEFAULT - ttl;
-    meshAddOrUpdate(src, hops > 0 ? hops : 1, rssi, (snr != null) ? snr : null);
-    const nd = meshNodes.get(src);
-    if (nd) nd._lastDirect = Date.now();  // direct data = real contact
+    if (hops === 0) {
+        meshMarkDirectNode(src, rssi, (snr != null) ? snr : null, null, 1);
+        if (_serialMyId) {
+            const key = meshEdgeKey(src, _serialMyId);
+            const ex = meshLinks.get(key) || {};
+            meshLinks.set(key, { rssi, snr, sf: ex.sf, hops: 0, lastActive: Date.now(), missedAt: null });
+        }
+    } else {
+        meshEnsureTopologyNode(src, hops);
+        const n = meshNodes.get(src);
+        if (n) {
+            n.rssi = rssi;
+            if (snr != null) n.snr = snr;
+        }
+    }
     meshMsgCount++;
     document.getElementById('meshMsgCount').innerText = meshMsgCount;
+    meshD3Update();
 }
 
 // =============================================
@@ -1685,6 +1686,14 @@ function addSerialChatBubble(text, type, srcId) {
         const badge = document.getElementById(`convBadge-${convId}`);
         if (badge) badge.textContent = (parseInt(badge.textContent) || 0) + 1;
     }
+}
+
+function mirrorSerialOutgoingBubble(text, convId) {
+    if (typeof _serialEnsureConv === 'function') _serialEnsureConv(convId);
+    const prevConv = _serialActiveConv;
+    _serialActiveConv = convId;
+    addSerialChatBubble(text, 'out');
+    _serialActiveConv = prevConv;
 }
 
 async function serialTabToggle() {
@@ -2067,23 +2076,32 @@ async function loraParrotTest() {
 // CONTROL TAB — rover waypoint planner, compass, grid map
 // ═══════════════════════════════════════════════════════════════════════════════
 
-let _ctlBearing = 0;          // current compass bearing (0=right/E, 90=up/N)
-let _ctlSpeed   = 2.5;        // current speed
-let _ctlRoverX  = 350, _ctlRoverY = 280;  // rover position (canvas center)
-let _ctlMoveType = 'time';    // 'time' or 'distance'
-let _waypoints  = [];          // [{bearing, distance, speed, sent}]
-let _ctlPending = false;       // waiting for ACK
+let _ctlBearing = 0;          // compass bearing: 0=N, 90=E, 180=S, 270=W
+let _ctlSpeed   = 2.5;        // simulation speed in px/frame
+let _ctlRoverX  = 0, _ctlRoverY = 0;  // world coordinates: +X east, +Y north
+let _ctlMapW = 700, _ctlMapH = 560, _ctlMapReady = false;
+let _waypoints  = [];         // pending world targets: {x,y,bearing,distance,speed}
+let _ctlTrail   = [];         // completed simulated segments
+let _ctlPending = false;
+let _ctlAutoChain = false;
 let _ctlAckTimer = null;
+let _ctlVisualRoverX = 0, _ctlVisualRoverY = 0, _ctlVisualBearing = 0;
+let _ctlDrawRaf = 0, _ctlMotion = null;
+let _ctlHoverWp = -1, _ctlDragWp = -1, _ctlDragMoved = false;
+let _ctlPointerStart = null;
 
 function initControlTab() {
     drawCompass();
+    const sel = document.getElementById('controlDstSelect');
+    if (sel && !sel.dataset.bound) {
+        sel.dataset.bound = '1';
+        sel.addEventListener('change', _updateControlLock);
+    }
+    _ctlBindMapEvents();
     updateControlMap();
     updateWaypointList();
     updateControlDstSelect();
     _updateControlLock();
-    // Init rover at canvas center
-    const canvas = document.getElementById('controlMap');
-    if (canvas) { _ctlRoverX = canvas.width / 2; _ctlRoverY = canvas.height / 2; }
 }
 
 function updateControlDstSelect() {
@@ -2091,17 +2109,29 @@ function updateControlDstSelect() {
     if (!sel) return;
     const cur = sel.value;
     sel.innerHTML = '<option value="0">-- select node --</option>';
-    const now = Date.now();
     meshNodes.forEach(n => {
         if (n.id === meshMyId) return;
         if ((n._fade || 0) >= 1) return;
+        if ((n.role || '').toUpperCase() !== 'E') return;
         const opt = document.createElement('option');
         opt.value = String(n.id);
         opt.textContent = 'N' + n.id + (n.role ? ' [' + n.role + ']' : '');
         sel.appendChild(opt);
     });
     if ([...sel.options].some(o => o.value === cur)) sel.value = cur;
+    else sel.value = '0';
     _updateControlLock();
+}
+
+function _selectedControlEndpoint() {
+    const sel = document.getElementById('controlDstSelect');
+    const dst = sel?.value || '0';
+    if (dst === '0') return null;
+    const node = meshNodes.get(parseInt(dst, 10));
+    if (!node) return null;
+    if ((node.role || '').toUpperCase() !== 'E') return null;
+    if ((node._fade || 0) >= 1 || node.gone) return null;
+    return { id: dst, node };
 }
 
 // ── Compass ──────────────────────────────────────────────────────────────
@@ -2113,10 +2143,10 @@ function drawCompass() {
     for (let d = 0; d < 360; d += 5) {
         const rad = d * Math.PI / 180;
         const inner = (d % 15 === 0) ? 56 : (d % 5 === 0 ? 62 : 66);
-        const x1 = 80 + Math.cos(rad) * inner;
-        const y1 = 80 - Math.sin(rad) * inner;
-        const x2 = 80 + Math.cos(rad) * 70;
-        const y2 = 80 - Math.sin(rad) * 70;
+        const x1 = 80 + Math.sin(rad) * inner;
+        const y1 = 80 - Math.cos(rad) * inner;
+        const x2 = 80 + Math.sin(rad) * 70;
+        const y2 = 80 - Math.cos(rad) * 70;
         const tick = document.createElementNS('http://www.w3.org/2000/svg', 'line');
         tick.setAttribute('x1', x1); tick.setAttribute('y1', y1);
         tick.setAttribute('x2', x2); tick.setAttribute('y2', y2);
@@ -2124,12 +2154,12 @@ function drawCompass() {
         tick.setAttribute('stroke-width', d % 15 === 0 ? '1.2' : '0.5');
         g.appendChild(tick);
     }
-    // Labels at 0/90/180/270
-    const labels = [[0,'E'],[90,'N'],[180,'W'],[270,'S']];
+    // Compass convention: 0=N, 90=E, 180=S, 270=W
+    const labels = [[0,'N'],[90,'E'],[180,'S'],[270,'W']];
     labels.forEach(([d, lbl]) => {
         const rad = d * Math.PI / 180;
-        const tx = 80 + Math.cos(rad) * 48;
-        const ty = 80 - Math.sin(rad) * 48;
+        const tx = 80 + Math.sin(rad) * 48;
+        const ty = 80 - Math.cos(rad) * 48;
         const t = document.createElementNS('http://www.w3.org/2000/svg', 'text');
         t.setAttribute('x', tx); t.setAttribute('y', ty);
         t.setAttribute('text-anchor', 'middle');
@@ -2145,16 +2175,17 @@ function drawCompass() {
 function updateCompassNeedle() {
     const needle = document.getElementById('compassNeedle');
     if (!needle) return;
-    // _ctlBearing and SVG both use: 0=right/E, 90=up/N, 180=left/W, 270=down/S
+    // Compass convention: 0=N, 90=E, 180=S, 270=W.
     const rad = _ctlBearing * Math.PI / 180;
-    needle.setAttribute('x2', 80 + Math.cos(rad) * 62);
-    needle.setAttribute('y2', 80 - Math.sin(rad) * 62);
+    needle.setAttribute('x2', 80 + Math.sin(rad) * 62);
+    needle.setAttribute('y2', 80 - Math.cos(rad) * 62);
     document.getElementById('bearingInput').value = _ctlBearing.toFixed(1);
 }
 
 function setBearing(deg) {
     _ctlBearing = ((parseFloat(deg) || 0) % 360 + 360) % 360;
     updateCompassNeedle();
+    updateControlMap();
 }
 
 // Compass drag
@@ -2171,11 +2202,10 @@ function setBearing(deg) {
             const rect = svg.getBoundingClientRect();
             const cx = rect.left + rect.width / 2;
             const cy = rect.top + rect.height / 2;
-            // Angle from center: 0=right, increasing CCW → convert to bearing (0=E, 90=N)
-            const rawDeg = Math.atan2(-(e.clientY - cy), e.clientX - cx) * 180 / Math.PI;
+            // Screen vector to compass bearing: 0=N, 90=E.
+            const rawDeg = Math.atan2(e.clientX - cx, -(e.clientY - cy)) * 180 / Math.PI;
             let deg = ((rawDeg % 360) + 360) % 360;
-            // Snap to 15°
-            deg = Math.round(deg / 15) * 15;
+            deg = Math.round(deg);
             setBearing(deg);
         });
         document.addEventListener('mouseup', () => { dragging = false; });
@@ -2194,107 +2224,416 @@ window.updateSpeedLabel = updateSpeedLabel;
 
 // ── Grid Map ─────────────────────────────────────────────────────────────
 
-function updateControlMap() {
+function _ctlResizeCanvas() {
     const canvas = document.getElementById('controlMap');
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    const W = canvas.width, H = canvas.height;
-    ctx.clearRect(0, 0, W, H);
-    // Resize canvas to fill container
+    if (!canvas) return null;
     const wrap = canvas.parentElement;
-    if (wrap) {
-        const rw = wrap.clientWidth, rh = wrap.clientHeight;
-        if (rw > 0 && rh > 0 && (canvas.width !== rw || canvas.height !== rh)) {
-            canvas.width = rw; canvas.height = rh;
-            _ctlRoverX = rw / 2; _ctlRoverY = rh / 2;
-        }
+    if (!wrap) return canvas;
+    const nextW = Math.max(320, Math.floor(wrap.clientWidth || canvas.clientWidth || _ctlMapW));
+    const nextH = Math.max(240, Math.floor(wrap.clientHeight || canvas.clientHeight || _ctlMapH));
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    const needResize = canvas.width !== Math.round(nextW * dpr) ||
+        canvas.height !== Math.round(nextH * dpr);
+    if (needResize) {
+        _ctlMapReady = true;
+        _ctlMapW = nextW; _ctlMapH = nextH;
+        canvas.width = Math.round(nextW * dpr);
+        canvas.height = Math.round(nextH * dpr);
+        canvas.style.width = nextW + 'px';
+        canvas.style.height = nextH + 'px';
     }
-    const W2 = canvas.width, H2 = canvas.height;
-    ctx.clearRect(0, 0, W2, H2);
-    // White background
-    ctx.fillStyle = '#FFFFFF'; ctx.fillRect(0, 0, W2, H2);
-    // Grid lines
-    ctx.strokeStyle = '#1F2328'; ctx.lineWidth = 0.5;
-    for (let x = 0; x < W2; x += 50) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H2); ctx.stroke(); }
-    for (let y = 0; y < H2; y += 50) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W2, y); ctx.stroke(); }
-    // Planned path
-    if (_waypoints.length > 1) {
-        ctx.strokeStyle = '#D29922'; ctx.lineWidth = 1.5; ctx.setLineDash([6, 4]);
-        ctx.beginPath();
-        let px = _ctlRoverX, py = _ctlRoverY;
-        _waypoints.forEach(wp => {
-            const rad = wp.bearing * Math.PI / 180;
-            const nx = px + Math.cos(rad) * wp.distance;
-            const ny = py - Math.sin(rad) * wp.distance;
-            ctx.lineTo(nx, ny); px = nx; py = ny;
-        });
-        ctx.stroke(); ctx.setLineDash([]);
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return canvas;
+}
+
+function _ctlNormBearing(deg) {
+    return ((parseFloat(deg) || 0) % 360 + 360) % 360;
+}
+
+function _ctlBearingVector(bearing) {
+    const rad = _ctlNormBearing(bearing) * Math.PI / 180;
+    return { x: Math.sin(rad), y: Math.cos(rad) };
+}
+
+function _ctlWorldToScreen(x, y) {
+    return { x: _ctlMapW / 2 + x, y: _ctlMapH / 2 - y };
+}
+
+function _ctlScreenToWorld(x, y) {
+    return { x: x - _ctlMapW / 2, y: _ctlMapH / 2 - y };
+}
+
+function _ctlEventToCanvas(e, canvas) {
+    const rect = canvas.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+}
+
+function _ctlClampPoint(x, y) {
+    const margin = 18;
+    const minX = -_ctlMapW / 2 + margin;
+    const maxX =  _ctlMapW / 2 - margin;
+    const minY = -_ctlMapH / 2 + margin;
+    const maxY =  _ctlMapH / 2 - margin;
+    return {
+        x: Math.max(minX, Math.min(maxX, x)),
+        y: Math.max(minY, Math.min(maxY, y))
+    };
+}
+
+function _ctlPlanOrigin() {
+    if (_waypoints.length) {
+        const last = _waypoints[_waypoints.length - 1];
+        return { x: last.x, y: last.y };
     }
-    // Waypoints
-    _waypoints.forEach((wp, i) => {
-        let px = _ctlRoverX, py = _ctlRoverY;
-        for (let j = 0; j <= i; j++) {
-            const rad = _waypoints[j].bearing * Math.PI / 180;
-            if (j === i) { px += Math.cos(rad) * wp.distance; py -= Math.sin(rad) * wp.distance; }
-            else { px += Math.cos(rad) * _waypoints[j].distance; py -= Math.sin(rad) * _waypoints[j].distance; }
-        }
-        ctx.fillStyle = wp.sent ? '#D0D7DE' : (_ctlPending && i === _waypoints.findIndex(w => !w.sent) ? '#0969DA' : '#D29922');
-        ctx.beginPath(); ctx.arc(px, py, 7, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = '#fff'; ctx.font = '9px "JetBrains Mono", monospace'; ctx.textAlign = 'center';
-        ctx.fillText(i + 1, px, py + 3.5);
+    return { x: _ctlRoverX, y: _ctlRoverY };
+}
+
+function _ctlSegmentFrom(ox, oy, tx, ty) {
+    const dx = tx - ox;
+    const dy = ty - oy;
+    const distance = Math.round(Math.sqrt(dx * dx + dy * dy));
+    const rawDeg = Math.atan2(dx, dy) * 180 / Math.PI;
+    const bearing = Math.round(_ctlNormBearing(rawDeg) * 10) / 10;
+    return { bearing, distance };
+}
+
+function _ctlRebuildSegments() {
+    let ox = _ctlRoverX, oy = _ctlRoverY;
+    _waypoints.forEach(wp => {
+        const seg = _ctlSegmentFrom(ox, oy, wp.x, wp.y);
+        wp.bearing = seg.bearing;
+        wp.distance = seg.distance;
+        if (!Number.isFinite(wp.speed) || wp.speed <= 0) wp.speed = _ctlSpeed;
+        ox = wp.x; oy = wp.y;
     });
-    // Rover (triangle pointing right in local coords → rotate by bearing)
-    ctx.save(); ctx.translate(_ctlRoverX, _ctlRoverY);
-    ctx.rotate(_ctlBearing * Math.PI / 180);
-    ctx.fillStyle = '#1d3557'; ctx.strokeStyle = '#0969DA'; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(12, 0); ctx.lineTo(-8, -7); ctx.lineTo(-8, 7); ctx.closePath();
-    ctx.fill(); ctx.stroke();
+}
+
+function _ctlHitWaypoint(screenX, screenY) {
+    for (let i = _waypoints.length - 1; i >= 0; i--) {
+        const p = _ctlWorldToScreen(_waypoints[i].x, _waypoints[i].y);
+        const dx = screenX - p.x;
+        const dy = screenY - p.y;
+        if ((dx * dx + dy * dy) <= 20 * 20) return i;
+    }
+    return -1;
+}
+
+function _ctlShortestBearingDelta(from, to) {
+    return ((((to - from) % 360) + 540) % 360) - 180;
+}
+
+function _ctlEaseOutCubic(t) {
+    return 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 3);
+}
+
+function _ctlStartMotion(x1, y1, x2, y2, delayMs, durationMs) {
+    const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+    _ctlMotion = {
+        x1, y1, x2, y2,
+        start: now + Math.max(0, delayMs || 0),
+        duration: Math.max(180, durationMs || 180)
+    };
+    updateControlMap();
+}
+
+function _ctlCurrentVisualPose(ts) {
+    let targetX = _ctlRoverX;
+    let targetY = _ctlRoverY;
+    if (_ctlMotion) {
+        const t = (ts - _ctlMotion.start) / _ctlMotion.duration;
+        if (t >= 1) {
+            targetX = _ctlMotion.x2;
+            targetY = _ctlMotion.y2;
+            _ctlMotion = null;
+        } else {
+            const p = _ctlEaseOutCubic(Math.max(0, t));
+            targetX = _ctlMotion.x1 + (_ctlMotion.x2 - _ctlMotion.x1) * p;
+            targetY = _ctlMotion.y1 + (_ctlMotion.y2 - _ctlMotion.y1) * p;
+        }
+        _ctlVisualRoverX = targetX;
+        _ctlVisualRoverY = targetY;
+    } else {
+        _ctlVisualRoverX += (_ctlRoverX - _ctlVisualRoverX) * 0.22;
+        _ctlVisualRoverY += (_ctlRoverY - _ctlVisualRoverY) * 0.22;
+        if (Math.abs(_ctlRoverX - _ctlVisualRoverX) < 0.05) _ctlVisualRoverX = _ctlRoverX;
+        if (Math.abs(_ctlRoverY - _ctlVisualRoverY) < 0.05) _ctlVisualRoverY = _ctlRoverY;
+    }
+    const bd = _ctlShortestBearingDelta(_ctlVisualBearing, _ctlBearing);
+    _ctlVisualBearing = _ctlNormBearing(_ctlVisualBearing + bd * 0.28);
+    if (Math.abs(bd) < 0.2) _ctlVisualBearing = _ctlBearing;
+    return { x: _ctlVisualRoverX, y: _ctlVisualRoverY, bearing: _ctlVisualBearing };
+}
+
+function _ctlDrawGrid(ctx, w, h) {
+    ctx.fillStyle = '#F6F9FC';
+    ctx.fillRect(0, 0, w, h);
+    const grid = 40;
+    const minX = -w / 2, maxX = w / 2;
+    const minY = -h / 2, maxY = h / 2;
+    for (let gx = Math.ceil(minX / grid) * grid; gx <= maxX; gx += grid) {
+        const p = _ctlWorldToScreen(gx, 0);
+        const major = Math.abs(gx % 200) < 0.001;
+        ctx.strokeStyle = major ? '#D8DEE4' : '#EAEFF4';
+        ctx.lineWidth = major ? 1 : 0.5;
+        ctx.beginPath(); ctx.moveTo(p.x + 0.5, 0); ctx.lineTo(p.x + 0.5, h); ctx.stroke();
+    }
+    for (let gy = Math.ceil(minY / grid) * grid; gy <= maxY; gy += grid) {
+        const p = _ctlWorldToScreen(0, gy);
+        const major = Math.abs(gy % 200) < 0.001;
+        ctx.strokeStyle = major ? '#D8DEE4' : '#EAEFF4';
+        ctx.lineWidth = major ? 1 : 0.5;
+        ctx.beginPath(); ctx.moveTo(0, p.y + 0.5); ctx.lineTo(w, p.y + 0.5); ctx.stroke();
+    }
+    const origin = _ctlWorldToScreen(0, 0);
+    ctx.strokeStyle = 'rgba(9, 105, 218, 0.28)';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(origin.x, 0); ctx.lineTo(origin.x, h); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, origin.y); ctx.lineTo(w, origin.y); ctx.stroke();
+}
+
+function _ctlDrawSegment(ctx, x1, y1, x2, y2, color, dashed) {
+    const p1 = _ctlWorldToScreen(x1, y1);
+    const p2 = _ctlWorldToScreen(x2, y2);
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    if (dashed) ctx.setLineDash([6, 5]);
+    ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
     ctx.restore();
 }
 
-// Click on map to add waypoint
-(function() {
-    document.addEventListener('DOMContentLoaded', () => {
-        const map = document.getElementById('controlMap');
-        if (!map) return;
-        map.addEventListener('click', e => {
-            if (_isControlLocked()) return;
-            const rect = map.getBoundingClientRect();
-            const scaleX = map.width / rect.width;
-            const scaleY = map.height / rect.height;
-            const mx = (e.clientX - rect.left) * scaleX;
-            const my = (e.clientY - rect.top) * scaleY;
-            const dx = mx - _ctlRoverX;
-            const dy = _ctlRoverY - my; // screen Y inverted: up = positive
-            const distance = Math.round(Math.sqrt(dx * dx + dy * dy));
-            if (distance < 10) return;
-            const rawDeg = Math.atan2(dy, dx) * 180 / Math.PI;
-            const bearing = ((Math.round(rawDeg / 15) * 15) % 360 + 360) % 360;
-            addWaypoint(bearing, distance);
-        });
+function _ctlDrawRover(ctx, pose) {
+    const p = _ctlWorldToScreen(pose.x, pose.y);
+    const headingRad = pose.bearing * Math.PI / 180;
+    const v = _ctlBearingVector(pose.bearing);
+    ctx.save();
+    ctx.shadowColor = 'rgba(9, 105, 218, 0.20)';
+    ctx.shadowBlur = 14;
+    ctx.strokeStyle = 'rgba(9, 105, 218, 0.34)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(p.x, p.y);
+    ctx.lineTo(p.x + v.x * 56, p.y - v.y * 56);
+    ctx.stroke();
+    ctx.save(); ctx.translate(p.x, p.y);
+    ctx.rotate(headingRad);
+    ctx.fillStyle = '#1d3557'; ctx.strokeStyle = '#0969DA'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(0, -30); ctx.lineTo(-20, 22); ctx.lineTo(0, 12); ctx.lineTo(20, 22); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.restore();
+    ctx.fillStyle = '#0969DA';
+    ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+}
+
+function updateControlMap() {
+    if (_ctlDrawRaf) return;
+    const raf = window.requestAnimationFrame || (cb => setTimeout(() => cb(Date.now()), 16));
+    _ctlDrawRaf = raf(_ctlRenderControlMap);
+}
+
+function _ctlRenderControlMap(ts) {
+    _ctlDrawRaf = 0;
+    const canvas = _ctlResizeCanvas();
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, _ctlMapW, _ctlMapH);
+    _ctlRebuildSegments();
+    _ctlDrawGrid(ctx, _ctlMapW, _ctlMapH);
+
+    _ctlTrail.slice(-20).forEach(seg => _ctlDrawSegment(ctx, seg.x1, seg.y1, seg.x2, seg.y2, '#8C959F', true));
+
+    let ox = _ctlRoverX, oy = _ctlRoverY;
+    _waypoints.forEach((wp, i) => {
+        _ctlDrawSegment(ctx, ox, oy, wp.x, wp.y, i === 0 && _ctlPending ? '#0969DA' : '#D29922', false);
+        const mid = _ctlWorldToScreen((ox + wp.x) / 2, (oy + wp.y) / 2);
+        ctx.fillStyle = 'rgba(255,255,255,0.88)';
+        ctx.fillRect(mid.x - 30, mid.y - 9, 60, 18);
+        ctx.fillStyle = '#57606A';
+        ctx.font = '10px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(wp.distance + 'px', mid.x, mid.y);
+        ox = wp.x; oy = wp.y;
     });
-})();
+
+    _waypoints.forEach((wp, i) => {
+        const p = _ctlWorldToScreen(wp.x, wp.y);
+        const active = i === 0 && _ctlPending;
+        const hovered = i === _ctlHoverWp;
+        const dragged = i === _ctlDragWp;
+        const r = dragged ? 13 : (hovered ? 11 : 8);
+        ctx.save();
+        ctx.shadowColor = dragged ? 'rgba(9,105,218,0.28)' : 'rgba(31,35,40,0.12)';
+        ctx.shadowBlur = dragged || hovered ? 12 : 4;
+        ctx.fillStyle = active ? '#0969DA' : (dragged || hovered ? '#BF8700' : '#D29922');
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = dragged ? 3 : 2;
+        ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = '10px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(i + 1), p.x, p.y + 0.5);
+        ctx.restore();
+    });
+
+    const pose = _ctlCurrentVisualPose(ts || Date.now());
+    _ctlDrawRover(ctx, pose);
+
+    const stillMoving = _ctlMotion ||
+        Math.abs(_ctlRoverX - _ctlVisualRoverX) > 0.05 ||
+        Math.abs(_ctlRoverY - _ctlVisualRoverY) > 0.05 ||
+        Math.abs(_ctlShortestBearingDelta(_ctlVisualBearing, _ctlBearing)) > 0.2 ||
+        _ctlDragWp >= 0;
+    if (stillMoving) updateControlMap();
+}
+
+function _ctlBindMapEvents() {
+    const map = document.getElementById('controlMap');
+    if (!map || map.dataset.bound === '1') return;
+    map.dataset.bound = '1';
+
+    map.addEventListener('pointerdown', e => {
+        const p = _ctlEventToCanvas(e, map);
+        const hit = _ctlHitWaypoint(p.x, p.y);
+        _ctlPointerStart = { x: p.x, y: p.y };
+        _ctlDragMoved = false;
+        if (hit >= 0 && !_ctlPending) {
+            _ctlDragWp = hit;
+            _ctlHoverWp = hit;
+            map.setPointerCapture(e.pointerId);
+            map.classList.add('dragging');
+            e.preventDefault();
+            updateControlMap();
+        }
+    });
+
+    map.addEventListener('pointermove', e => {
+        const p = _ctlEventToCanvas(e, map);
+        if (_ctlDragWp >= 0) {
+            const start = _ctlPointerStart || p;
+            if (Math.hypot(p.x - start.x, p.y - start.y) > 3) _ctlDragMoved = true;
+            const world = _ctlScreenToWorld(p.x, p.y);
+            const point = _ctlClampPoint(world.x, world.y);
+            const wp = _waypoints[_ctlDragWp];
+            if (wp) {
+                wp.x = point.x;
+                wp.y = point.y;
+                _ctlRebuildSegments();
+                updateControlMap();
+                updateWaypointList();
+            }
+            e.preventDefault();
+            return;
+        }
+        const hit = _ctlHitWaypoint(p.x, p.y);
+        if (hit !== _ctlHoverWp) {
+            _ctlHoverWp = hit;
+            map.classList.toggle('hover-waypoint', hit >= 0 && !_ctlPending);
+            updateControlMap();
+        }
+    });
+
+    function endPointer(e) {
+        const p = _ctlEventToCanvas(e, map);
+        const wasDragging = _ctlDragWp >= 0;
+        if (wasDragging) {
+            _ctlDragWp = -1;
+            _ctlHoverWp = _ctlHitWaypoint(p.x, p.y);
+            map.classList.remove('dragging');
+            updateControlMap();
+            return;
+        }
+        if (!_ctlPending && _ctlPointerStart) {
+            const moved = Math.hypot(p.x - _ctlPointerStart.x, p.y - _ctlPointerStart.y);
+            if (moved < 4 && !_ctlDragMoved) addWaypointAt(p.x, p.y);
+        }
+        _ctlPointerStart = null;
+    }
+
+    map.addEventListener('pointerup', endPointer);
+    map.addEventListener('pointercancel', e => {
+        _ctlDragWp = -1;
+        _ctlPointerStart = null;
+        map.classList.remove('dragging');
+        updateControlMap();
+    });
+    map.addEventListener('pointerleave', () => {
+        if (_ctlDragWp >= 0) return;
+        if (_ctlHoverWp !== -1) {
+            _ctlHoverWp = -1;
+            map.classList.remove('hover-waypoint');
+            updateControlMap();
+        }
+    });
+}
 
 // ── Waypoints ────────────────────────────────────────────────────────────
 
 function addWaypoint(bearing, distance, speed) {
-    if (bearing == null) bearing = _ctlBearing;
-    if (distance == null) distance = 100;
-    _waypoints.push({ bearing, distance, speed: speed || _ctlSpeed, sent: false });
+    const origin = _ctlPlanOrigin();
+    const b = bearing == null ? _ctlBearing : _ctlNormBearing(bearing);
+    const dist = Math.max(10, parseInt(distance == null ? 120 : distance, 10) || 120);
+    const v = _ctlBearingVector(b);
+    const point = _ctlClampPoint(origin.x + v.x * dist, origin.y + v.y * dist);
+    _waypoints.push({ x: point.x, y: point.y, bearing: b, distance: dist, speed: speed || _ctlSpeed });
+    _ctlRebuildSegments();
+    updateControlMap();
+    updateWaypointList();
+}
+
+function addWaypointAt(x, y) {
+    const world = _ctlScreenToWorld(x, y);
+    const point = _ctlClampPoint(world.x, world.y);
+    const origin = _ctlPlanOrigin();
+    const seg = _ctlSegmentFrom(origin.x, origin.y, point.x, point.y);
+    if (seg.distance < 10) return;
+    _waypoints.push({ x: point.x, y: point.y, bearing: seg.bearing, distance: seg.distance, speed: _ctlSpeed });
     updateControlMap();
     updateWaypointList();
 }
 
 function removeWaypoint(idx) {
     _waypoints.splice(idx, 1);
+    if (_ctlHoverWp === idx) _ctlHoverWp = -1;
+    else if (_ctlHoverWp > idx) _ctlHoverWp -= 1;
+    if (_ctlDragWp === idx) _ctlDragWp = -1;
+    else if (_ctlDragWp > idx) _ctlDragWp -= 1;
+    _ctlRebuildSegments();
     updateControlMap();
     updateWaypointList();
 }
 
 function clearWaypoints() {
     _waypoints = [];
+    _ctlAutoChain = false;
+    if (_ctlAckTimer) { clearTimeout(_ctlAckTimer); _ctlAckTimer = null; }
+    _ctlPending = false;
+    _ctlHoverWp = -1;
+    _ctlDragWp = -1;
     updateControlMap();
     updateWaypointList();
+}
+
+function resetControlSim() {
+    _waypoints = [];
+    _ctlTrail = [];
+    _ctlAutoChain = false;
+    _ctlPending = false;
+    if (_ctlAckTimer) { clearTimeout(_ctlAckTimer); _ctlAckTimer = null; }
+    _ctlRoverX = 0;
+    _ctlRoverY = 0;
+    _ctlVisualRoverX = 0;
+    _ctlVisualRoverY = 0;
+    _ctlVisualBearing = _ctlBearing;
+    _ctlMotion = null;
+    _ctlHoverWp = -1;
+    _ctlDragWp = -1;
+    updateControlMap();
+    updateWaypointList();
+    ctlLog('simulation reset', 'ack-ok');
 }
 
 function toggleWaypoints() {
@@ -2310,11 +2649,21 @@ function updateWaypointList() {
     const list = document.getElementById('waypointList');
     if (!list) return;
     list.innerHTML = '';
+    if (!_waypoints.length) {
+        const empty = document.createElement('div');
+        empty.className = 'waypoint-row';
+        empty.innerHTML = '<span class="wp-info">no pending waypoints</span>';
+        list.appendChild(empty);
+        return;
+    }
     _waypoints.forEach((wp, i) => {
         const row = document.createElement('div');
-        row.className = 'waypoint-row' + (wp.sent ? ' sent' : '');
+        row.className = 'waypoint-row' +
+            (i === 0 && _ctlPending ? ' pending' : '') +
+            (i === _ctlHoverWp ? ' hover' : '') +
+            (i === _ctlDragWp ? ' dragging' : '');
         row.innerHTML = '<span class="wp-idx">' + (i + 1) + '</span>' +
-            '<span class="wp-info">bearing <span>' + wp.bearing + '</span>° &nbsp;dist <span>' + wp.distance + '</span>px &nbsp;spd <span>' + wp.speed.toFixed(1) + '</span></span>' +
+            '<span class="wp-info">bearing <span>' + wp.bearing.toFixed(1) + '</span> deg &nbsp;dist <span>' + wp.distance + '</span>px &nbsp;spd <span>' + wp.speed.toFixed(1) + '</span><br><span class="wp-coord">E ' + Math.round(wp.x) + ' / N ' + Math.round(wp.y) + '</span></span>' +
             '<button onclick="removeWaypoint(' + i + ')">&times;</button>';
         list.appendChild(row);
     });
@@ -2322,34 +2671,73 @@ function updateWaypointList() {
 
 // ── Send logic ───────────────────────────────────────────────────────────
 
+function _ctlApplyRoverCommand(cmd) {
+    const text = String(cmd || '').trim();
+    if (!text) return;
+    if (text === 'L') {
+        setBearing(_ctlBearing - 15);
+    } else if (text === 'R') {
+        setBearing(_ctlBearing + 15);
+    } else if (text.startsWith('H:') || text.startsWith('HEADING:')) {
+        const value = parseFloat(text.split(':')[1]);
+        if (Number.isFinite(value)) setBearing(value);
+    } else if (text.startsWith('V:') || text.startsWith('SPEED:')) {
+        const value = parseFloat(text.split(':')[1]);
+        if (Number.isFinite(value) && value > 0) {
+            _ctlSpeed = value;
+            const slider = document.getElementById('speedSlider');
+            const label = document.getElementById('speedValue');
+            if (slider) slider.value = String(value);
+            if (label) label.textContent = value.toFixed(1);
+        }
+    }
+}
+
 function sendRoverCmd(cmd) {
-    if (_isControlLocked()) { log('Select a target endpoint first'); return; }
-    const dst = document.getElementById('controlDstSelect')?.value || '0';
+    const endpoint = _selectedControlEndpoint();
+    if (!endpoint) {
+        ctlLog('select a live endpoint first', 'ack-err');
+        _updateControlLock();
+        return false;
+    }
+    const dst = endpoint.id;
     if (writeChar) {
         send('SEND_NODE:' + dst + ':' + cmd);
+        _ctlApplyRoverCommand(cmd);
+        ctlLog('sent: ' + cmd, 'ack-pending');
+        return true;
     } else if (_serialWriter && _serialMyId) {
         _serialWriter.write('TO:' + dst + ':' + cmd + '\n');
         addMeshLog('-> rover [' + dst + ']: "' + cmd + '"', 'tx');
+        _ctlApplyRoverCommand(cmd);
+        ctlLog('sent: ' + cmd, 'ack-pending');
+        return true;
     } else {
-        log('No active transport'); return;
+        ctlLog('connect BLE or USB before sending', 'ack-err');
+        return false;
     }
-    log('sent: ' + cmd, 'ack-pending');
 }
 
 function _isControlLocked() {
-    const dst = document.getElementById('controlDstSelect')?.value || '0';
-    return dst === '0';
+    return !_selectedControlEndpoint();
 }
 
 function _updateControlLock() {
     const wrap = document.querySelector('.control-map-wrap');
     const overlay = document.getElementById('mapOverlay');
+    const label = document.getElementById('controlEndpointLabel');
+    const endpoint = _selectedControlEndpoint();
+    const dst = endpoint?.id || '0';
     const locked = _isControlLocked();
-    if (wrap) wrap.classList.toggle('locked', locked);
-    if (overlay) overlay.querySelector('span').textContent = locked ? 'select an endpoint to begin' : 'click to add waypoint';
+    if (wrap) wrap.classList.toggle('control-locked', locked);
+    document.querySelectorAll('.rover-send').forEach(btn => { btn.disabled = locked; });
+    if (overlay) overlay.querySelector('span').textContent = locked ? 'select a live endpoint to send' : 'target N' + dst;
+    if (label) label.textContent = locked ? 'no live endpoint selected' : 'target N' + dst;
 }
 
 function sendCurrentBearing() {
+    const input = document.getElementById('bearingInput');
+    if (input) setBearing(input.value);
     sendRoverCmd('H:' + _ctlBearing.toFixed(1));
 }
 
@@ -2360,47 +2748,71 @@ function sendCurrentSpeed() {
 function sendFwd() {
     const amt = parseInt(document.getElementById('fwdAmount')?.value || '500');
     const unit = document.getElementById('fwdUnit')?.value || 'time';
+    let px = amt;
     if (unit === 'dist') {
         const ms = Math.round((amt / (_ctlSpeed * 60)) * 1000);
-        sendRoverCmd('F:' + ms);
+        if (!sendRoverCmd('F:' + ms)) return;
     } else {
-        sendRoverCmd('F:' + amt);
+        if (!sendRoverCmd('F:' + amt)) return;
+        px = Math.round(_ctlSpeed * 60 * (amt / 1000));
     }
+    _ctlMoveRover(px);
 }
 
 function sendBack() {
     const amt = parseInt(document.getElementById('backAmount')?.value || '300');
-    // Always time for backward (distance mode uses same translation)
-    if (_ctlMoveType === 'dist') {
+    const unit = document.getElementById('backUnit')?.value || 'time';
+    let px = amt;
+    if (unit === 'dist') {
         const ms = Math.round((amt / (_ctlSpeed * 60)) * 1000);
-        sendRoverCmd('B:' + ms);
+        if (!sendRoverCmd('B:' + ms)) return;
     } else {
-        sendRoverCmd('B:' + amt);
+        if (!sendRoverCmd('B:' + amt)) return;
+        px = Math.round(_ctlSpeed * 60 * (amt / 1000));
     }
+    _ctlMoveRover(-px);
+}
+
+function _ctlMoveRover(px) {
+    if (!Number.isFinite(px) || px === 0) return;
+    const v = _ctlBearingVector(_ctlBearing);
+    const x1 = _ctlRoverX, y1 = _ctlRoverY;
+    const point = _ctlClampPoint(_ctlRoverX + v.x * px, _ctlRoverY + v.y * px);
+    const durationMs = Math.max(180, Math.min(1600, Math.round(Math.abs(px) / Math.max(1, _ctlSpeed * 60) * 1000)));
+    _ctlStartMotion(x1, y1, point.x, point.y, 0, durationMs);
+    _ctlRoverX = point.x; _ctlRoverY = point.y;
+    _ctlTrail.push({ x1, y1, x2: point.x, y2: point.y });
+    if (_ctlTrail.length > 80) _ctlTrail.shift();
+    _ctlRebuildSegments();
+    updateControlMap();
+    updateWaypointList();
 }
 
 function sendNextWaypoint() {
+    if (_ctlPending) { ctlLog('waypoint already running', 'ack-pending'); return; }
     const idx = _waypoints.findIndex(w => !w.sent);
-    if (idx < 0) { log('all waypoints done', 'ack-ok'); return; }
+    if (idx < 0) { ctlLog('all waypoints done', 'ack-ok'); return; }
     _executeWaypoint(idx);
 }
 
 function sendAllWaypoints() {
-    const btn = document.getElementById('btnSendAll');
-    if (btn) btn.dataset.auto = '1';
-    _executeWaypoint(_waypoints.findIndex(w => !w.sent));
+    if (_ctlPending) { ctlLog('waypoint already running', 'ack-pending'); return; }
+    if (!_waypoints.length) { _ctlAutoChain = false; ctlLog('all waypoints done', 'ack-ok'); return; }
+    _ctlAutoChain = true;
+    _executeWaypoint(0);
 }
 
 function _executeWaypoint(idx) {
-    if (idx < 0 || idx >= _waypoints.length) return;
-    if (_isControlLocked()) { log('Select a target endpoint first'); return; }
+    if (idx < 0 || idx >= _waypoints.length) {
+        _ctlPending = false;
+        _ctlAutoChain = false;
+        return;
+    }
     const wp = _waypoints[idx];
     const dst = document.getElementById('controlDstSelect')?.value || '0';
-    // Translate waypoint to commands
     const bearing = wp.bearing;
     const distance = wp.distance;
     const speed = wp.speed || _ctlSpeed;
-    // Frames per second estimate, speed in px/frame → px/s
     const pxPerSec = speed * 60;
     const durationMs = Math.round((distance / pxPerSec) * 1000);
     const cmds = [
@@ -2409,21 +2821,26 @@ function _executeWaypoint(idx) {
     ];
     if (durationMs > 0) cmds.push('F:' + durationMs);
     _ctlPending = true;
-    log('wp ' + (idx + 1) + ': bearing=' + bearing + '° dist=' + distance + 'px → ' + cmds.join(', '), 'ack-pending');
+    if (durationMs > 0) _ctlStartMotion(_ctlRoverX, _ctlRoverY, wp.x, wp.y, 600, durationMs);
+    updateControlMap();
+    updateWaypointList();
+    ctlLog('wp ' + (idx + 1) + ': bearing=' + bearing + ' dist=' + distance + 'px -> ' + cmds.join(', '), 'ack-pending');
     _sendCmdChain(dst, cmds, 0, () => {
-        wp.sent = true;
+        const x1 = _ctlRoverX, y1 = _ctlRoverY;
+        _ctlTrail.push({ x1, y1, x2: wp.x, y2: wp.y });
+        if (_ctlTrail.length > 80) _ctlTrail.shift();
+        _ctlRoverX = wp.x;
+        _ctlRoverY = wp.y;
+        _waypoints.splice(idx, 1);
+        _ctlRebuildSegments();
         _ctlPending = false;
-        // Update rover position
-        const rad = bearing * Math.PI / 180;
-        _ctlRoverX += Math.cos(rad) * distance;
-        _ctlRoverY -= Math.sin(rad) * distance;
         updateControlMap();
         updateWaypointList();
-        log('wp ' + (idx + 1) + ' done', 'ack-ok');
-        // Chain to next unsent
-        const next = _waypoints.findIndex(w => !w.sent);
-        if (next >= 0 && document.getElementById('btnSendAll')?.dataset.auto === '1') {
-            setTimeout(() => _executeWaypoint(next), 200);
+        ctlLog('wp ' + (idx + 1) + ' done', 'ack-ok');
+        if (_waypoints.length && _ctlAutoChain) {
+            setTimeout(() => _executeWaypoint(0), 200);
+        } else {
+            _ctlAutoChain = false;
         }
     });
 }
@@ -2431,21 +2848,25 @@ function _executeWaypoint(idx) {
 function _sendCmdChain(dst, cmds, i, done) {
     if (i >= cmds.length) { done(); return; }
     const cmd = cmds[i];
-    if (writeChar) {
+    _ctlApplyRoverCommand(cmd);
+    let sent = false;
+    if (dst !== '0' && writeChar) {
         send('SEND_NODE:' + dst + ':' + cmd);
-    } else if (_serialWriter && _serialMyId) {
+        sent = true;
+    } else if (dst !== '0' && _serialWriter && _serialMyId) {
         _serialWriter.write('TO:' + dst + ':' + cmd + '\n');
+        sent = true;
     }
-    addMeshLog('-> rover [' + dst + ']: "' + cmd + '"', 'tx');
+    if (sent) addMeshLog('-> rover [' + dst + ']: "' + cmd + '"', 'tx');
     // Estimate time for this command + chain
     let waitMs = 300; // default: turn/speed set
     if (cmd.startsWith('F:')) waitMs = parseInt(cmd.slice(2)) + 100;
     if (cmd.startsWith('B:')) waitMs = parseInt(cmd.slice(2)) + 100;
-    log('  ' + cmd + ' (wait ' + waitMs + 'ms)', 'ack-pending');
+    ctlLog('  ' + cmd + ' (wait ' + waitMs + 'ms)' + (sent ? '' : ' sim'), sent ? 'ack-pending' : 'ack-ok');
     _ctlAckTimer = setTimeout(() => _sendCmdChain(dst, cmds, i + 1, done), waitMs);
 }
 
-function log(msg, cls) {
+function ctlLog(msg, cls) {
     const log = document.getElementById('ackLog');
     if (!log) return;
     const div = document.createElement('div');
@@ -2459,6 +2880,7 @@ function log(msg, cls) {
 // Expose to HTML onclick
 window.setBearing = setBearing;
 window.addWaypoint = addWaypoint;
+window.resetControlSim = resetControlSim;
 window.removeWaypoint = removeWaypoint;
 window.clearWaypoints = clearWaypoints;
 window.sendRoverCmd = sendRoverCmd;
@@ -2592,4 +3014,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // ── Control tab initialisation ────────────────────────────────────────
     if (typeof initControlTab === 'function') initControlTab();
+    const initialTab = (window.location.hash || '').replace('#', '');
+    if (['home', 'mesh', 'serial', 'control'].includes(initialTab)) setTab(initialTab);
 });

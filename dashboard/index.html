@@ -201,7 +201,7 @@
 
             <hr class="md-divider" data-label="esp32_serial" style="margin-bottom:12px;">
 
-            <button type="button" class="btn-secondary small" id="serialBtn" onclick="serialTabToggle()" style="margin-bottom:8px;">connect_serial</button>
+            <button type="button" class="btn-secondary small" id="serialBtn" onclick="serialTabToggle()" style="margin-bottom:8px;">connect_usb</button>
             <div class="mesh-send-row" id="serialSendRow" style="display:none;">
                 <input type="text" id="serialInput" placeholder="send via esp32…"
                        onkeydown="if(event.key==='Enter') sendSerial()">
@@ -223,7 +223,7 @@
         <div class="control-layout">
             <!-- left: compass + speed + send -->
             <aside class="control-sidebar">
-                <h2 class="sidebar-title">rover_control</h2>
+                <h2 class="sidebar-title">rover control</h2>
                 <p class="sidebar-sub" id="controlEndpointLabel">no endpoint selected</p>
 
                 <div class="field" style="margin-bottom:6px;">
@@ -248,14 +248,14 @@
                         <span class="compass-unit">deg</span>
                     </div>
                     <div class="compass-presets">
-                        <button type="button" class="preset-btn" onclick="setBearing(0)">E</button>
+                        <button type="button" class="preset-btn" onclick="setBearing(0)">N</button>
                         <button type="button" class="preset-btn" onclick="setBearing(45)">NE</button>
-                        <button type="button" class="preset-btn" onclick="setBearing(90)">N</button>
-                        <button type="button" class="preset-btn" onclick="setBearing(135)">NW</button>
-                        <button type="button" class="preset-btn" onclick="setBearing(180)">W</button>
+                        <button type="button" class="preset-btn" onclick="setBearing(90)">E</button>
+                        <button type="button" class="preset-btn" onclick="setBearing(135)">SE</button>
+                        <button type="button" class="preset-btn" onclick="setBearing(180)">S</button>
                         <button type="button" class="preset-btn" onclick="setBearing(225)">SW</button>
-                        <button type="button" class="preset-btn" onclick="setBearing(270)">S</button>
-                        <button type="button" class="preset-btn" onclick="setBearing(315)">SE</button>
+                        <button type="button" class="preset-btn" onclick="setBearing(270)">W</button>
+                        <button type="button" class="preset-btn" onclick="setBearing(315)">NW</button>
                     </div>
                 </div>
 
@@ -267,13 +267,13 @@
 
                 <!-- Direct command buttons -->
                 <div class="control-actions">
-                    <button type="button" class="btn-secondary small" onclick="sendRoverCmd('L')">turn L</button>
-                    <button type="button" class="btn-secondary small" onclick="sendRoverCmd('R')">turn R</button>
-                    <button type="button" class="btn-danger small" onclick="sendRoverCmd('S')">stop</button>
+                    <button type="button" class="btn-secondary small rover-send" onclick="sendRoverCmd('L')">turn L</button>
+                    <button type="button" class="btn-secondary small rover-send" onclick="sendRoverCmd('R')">turn R</button>
+                    <button type="button" class="btn-danger small rover-send" onclick="sendRoverCmd('S')">stop</button>
                 </div>
                 <div class="control-actions" style="margin-top:4px;">
-                    <button type="button" class="btn-primary small" onclick="sendCurrentBearing()">send bearing</button>
-                    <button type="button" class="btn-primary small" onclick="sendCurrentSpeed()">send speed</button>
+                    <button type="button" class="btn-primary small rover-send" onclick="sendCurrentBearing()">send bearing</button>
+                    <button type="button" class="btn-primary small rover-send" onclick="sendCurrentSpeed()">send speed</button>
                 </div>
 
                 <!-- FWD / BACK with time or distance -->
@@ -281,20 +281,26 @@
                     <label>move forward</label>
                     <div style="display:flex;gap:4px;">
                         <input type="number" id="fwdAmount" value="500" min="1" style="flex:1;">
-                        <select id="fwdUnit" onchange="_ctlMoveType=this.value" style="width:60px;font-size:11px;">
+                        <select id="fwdUnit" style="width:60px;font-size:11px;">
                             <option value="time">ms</option>
                             <option value="dist">px</option>
                         </select>
-                        <button type="button" class="btn-primary small" onclick="sendFwd()" style="background:var(--ok)">go</button>
+                        <button type="button" class="btn-primary small rover-send" onclick="sendFwd()" style="background:var(--ok)">go</button>
                     </div>
                 </div>
                 <div class="field">
                     <label>move backward</label>
                     <div style="display:flex;gap:4px;">
                         <input type="number" id="backAmount" value="300" min="1" style="flex:1;">
-                        <span style="font-size:10px;color:var(--text-dim);align-self:center;">ms/px</span>
-                        <button type="button" class="btn-primary small" onclick="sendBack()">go</button>
+                        <select id="backUnit" style="width:60px;font-size:11px;">
+                            <option value="time">ms</option>
+                            <option value="dist">px</option>
+                        </select>
+                        <button type="button" class="btn-primary small rover-send" onclick="sendBack()">go</button>
                     </div>
+                </div>
+                <div class="control-actions">
+                    <button type="button" class="btn-secondary small" onclick="resetControlSim()">reset sim</button>
                 </div>
             </aside>
 
@@ -311,10 +317,11 @@
                     <button type="button" class="btn-secondary small" onclick="addWaypoint()">+ add</button>
                     <button type="button" class="btn-secondary small" onclick="clearWaypoints()">clear</button>
                     <span style="flex:1;"></span>
-                    <button type="button" class="btn-primary small" id="btnSendNext" onclick="sendNextWaypoint()">send next</button>
-                    <button type="button" class="btn-primary small" id="btnSendAll" onclick="sendAllWaypoints()">send all</button>
+                    <button type="button" class="btn-primary small rover-send" id="btnSendNext" onclick="sendNextWaypoint()">send next</button>
+                    <button type="button" class="btn-primary small rover-send" id="btnSendAll" onclick="sendAllWaypoints()">send all</button>
                 </div>
                 <div id="waypointList" class="waypoint-list"></div>
+                <div id="ackLog" class="ack-log"></div>
             </main>
         </div>
     </section>
