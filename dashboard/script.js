@@ -247,6 +247,8 @@ function handleControlData(e) {
     if (msg.startsWith("MESH_PING:"))   { /* heartbeat — silent */ return; }
     if (msg.startsWith("MESH_ERR:"))    { handleMeshErr(msg.substring(9)); return; }
     if (msg.startsWith("MESH_DROP:"))   { log("node_drop: " + msg.substring(10)); return; }
+    if (msg.startsWith("MESH_TOPO:"))     { handleMeshTopology(msg.substring(10)); return; }
+    if (msg.startsWith("MESH_LINK:"))     { handleMeshLink(msg.substring(10)); return; }
     if (msg.startsWith("MESH_TOPOLOGY:")) { handleMeshTopology(msg.substring(13)); return; }
     if (msg.startsWith("MESH_NODE_ADD:")) { handleMeshNodeAdd(parseInt(msg.substring(14))); return; }
     if (msg.startsWith("MESH_NODE_REMOVE:")) { handleMeshNodeRemove(parseInt(msg.substring(17))); return; }
@@ -258,6 +260,22 @@ function handleControlData(e) {
 function handleMeshErr(text) {
     const err = String(text || '');
     log("node_error: " + err);
+    const rerr = err.match(/^RERR:(\d+)$/);
+    if (rerr) {
+        const brokenDst = rerr[1];
+        const selected = _selectedControlEndpoint();
+        if (selected && String(selected.id) === brokenDst && (_ctlPending || _ctlAutoChain)) {
+            _ctlPending = false;
+            _ctlAutoChain = false;
+            _ctlMotion = null;
+            if (_ctlAckTimer) { clearTimeout(_ctlAckTimer); _ctlAckTimer = null; }
+            if (_ctlAckWait && _ctlAckWait.timer) { clearTimeout(_ctlAckWait.timer); _ctlAckWait = null; }
+            ctlLog('relay RERR: no route to N' + brokenDst + '; waypoint chain cancelled', 'ack-err');
+            updateControlMap();
+            updateWaypointList();
+        }
+        return;
+    }
     const noRoute = err.match(/^NO_ROUTE:(\d+)$/);
     if (!noRoute) return;
     const failedDst = noRoute[1];
@@ -331,6 +349,20 @@ function handleMeshTopology(data) {
     }
     meshD3Update();
     addMeshLog(`topology: ${edges.length} edges`, 'rt');
+}
+
+function handleMeshLink(data) {
+    const now = Date.now();
+    const parts = data.split(',').map(Number);
+    const a = parts[0], b = parts[1], rssi = parts[2], snr = parts[3] ?? null;
+    if (!Number.isFinite(a) || !Number.isFinite(b) || a === b) return;
+    if (!meshGraph.has(a)) meshGraph.set(a, new Map());
+    if (!meshGraph.has(b)) meshGraph.set(b, new Map());
+    meshGraph.get(a).set(b, { rssi, snr, lastActive: now, missedAt: null });
+    meshGraph.get(b).set(a, { rssi, snr, lastActive: now, missedAt: null });
+    meshEnsureTopologyNode(a, 1);
+    meshEnsureTopologyNode(b, 1);
+    meshD3Update();
 }
 
 function handleMeshNodeAdd(nodeId) {

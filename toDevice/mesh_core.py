@@ -66,6 +66,7 @@ DTN_QUEUE_MAX = 16
 
 ROUTE_SWITCH_MARGIN  = 0
 ROUTE_RSSI_MARGIN_DB = 4
+ROUTE_RSSI_PER_HOP   = 15  # dB advantage that offsets 1 additional hop in composite metric
 
 RELAY_JITTER_MIN_S = 0.05
 RELAY_JITTER_MAX_S = 0.20
@@ -331,10 +332,15 @@ class RouteTable:
         rssi = int(link_rssi) if link_rssi is not None else -999
         cur = self._items.get(dest)
         improved = False
-        if cur is None: improved = True
-        elif total_hops < cur["hops"] - self.switch_margin: improved = True
-        elif total_hops == cur["hops"] and rssi >= cur["link_rssi"] + self.rssi_margin_db:
+        if cur is None:
             improved = True
+        else:
+            new_score = _route_score(total_hops, rssi)
+            cur_score = _route_score(cur["hops"], cur["link_rssi"])
+            # New route wins if its composite score is meaningfully better.
+            # rssi_margin_db is reused as the score hysteresis threshold.
+            if new_score + self.rssi_margin_db < cur_score:
+                improved = True
         if improved:
             self._items[dest] = {"next_hop": next_hop, "hops": total_hops,
                                  "link_rssi": rssi, "seen": float(now_s)}
@@ -655,6 +661,11 @@ class MeshNetwork:
             return dst
         nh = self.topo_tracker.next_hop(self.node_id, dst, self.neighbors.snapshot().keys())
         if nh is not None:
+            # Verify the topology-suggested first hop is actually reachable right now.
+            # Topology tracker can lag behind the route table by up to TOPOLOGY_EXPIRE_S.
+            if not self.neighbors.has(nh) and self.routes.next_hop(nh) is None:
+                print("TOPO_ROUTE stale nh=N{0} not reachable, discarding".format(nh))
+                return None
             print("TOPO_ROUTE dst=N{0} via=N{1}".format(dst, nh))
         return nh
 
@@ -709,10 +720,11 @@ class MeshNetwork:
         self._orient_seq = (self._orient_seq + 1) & 0xFF
         routes = {}
         for dest, rt in self.routes.items():
-            routes[dest] = rt["hops"]
-        # Include our direct neighbors too (1 hop)
+            # Send advertised_hops (total - 1) so receiver's update() adds 1 and gets correct total.
+            routes[dest] = max(0, rt["hops"] - 1)
+        # Direct neighbors: 0 advertised hops → receiver installs total=1.
         for nid in self.neighbors.snapshot():
-            if nid not in routes: routes[nid] = 1
+            if nid not in routes: routes[nid] = 0
         payload = self.codec.encode_orientation(self.node_id, int(dst),
                                                  self._orient_seq, routes)
         self.send_data(int(dst), payload, allow_dtn=False)
@@ -949,11 +961,10 @@ class MeshNetwork:
         if pkt.src == self.node_id: return
         is_broadcast = pkt.dst == 0 or pkt.next_hop == 0
         is_for_me = pkt.dst == self.node_id or pkt.next_hop == self.node_id
-        # Passive route learning: overheard packets tell us who can reach whom
-        if not is_for_me and not is_broadcast and pkt.next_hop and pkt.next_hop != 0:
-            hops_est = TTL_DEFAULT - pkt.ttl + 1
-            self.routes.update(pkt.src, pkt.next_hop, hops_est - 1,
-                               link_rssi=None, now_s=time.monotonic())
+        # Passive route learning removed: pkt.next_hop is the forward direction toward
+        # pkt.dst, not the return path toward pkt.src. Installing it as next_hop for
+        # pkt.src produces incorrect routes. Orientation packets (O:) handle fast
+        # convergence for new nodes without this ambiguity.
         if not is_broadcast and not is_for_me: return
         if self.data_cache.seen((pkt.src, pkt.mid)): return
         self.data_cache.mark((pkt.src, pkt.mid))
@@ -999,13 +1010,23 @@ class MeshNetwork:
                     added, _ = self.topo_tracker.feed(tp, time.monotonic())
                     for nid in added:
                         self.notify("MESH_NODE_ADD:{0}".format(nid))
-                    # Push full edge list (BLE path + serial path)
                     edges = self.topo_tracker.edges()
-                    parts = ["{0},{1},{2},{3:.1f}".format(a, b, r, s) for a, b, r, s in edges]
-                    topo_line = "MESH_TOPOLOGY:" + (";".join(parts) if parts else "none")
-                    self.notify(topo_line)
-                    print(topo_line)
-                    # Also print each edge so serial-connected dashboards can parse
+                    # Compressed format: integer RSSI (sign kept), integer SNR.
+                    # Fits BLE_NOTIFY_MAX_LEN (100 bytes) for up to ~5 nodes.
+                    # Falls back to per-edge MESH_LINK: notifications when longer.
+                    if edges:
+                        compact = ";".join(
+                            "{0},{1},{2},{3:.0f}".format(a, b, int(r), s)
+                            for a, b, r, s in edges)
+                        topo_line = "MESH_TOPO:" + compact
+                        if len(topo_line) <= BLE_NOTIFY_MAX_LEN:
+                            self.notify(topo_line)
+                        else:
+                            for a, b, r, s in edges:
+                                self.notify("MESH_LINK:{0},{1},{2},{3:.0f}".format(
+                                    a, b, int(r), s))
+                    else:
+                        self.notify("MESH_TOPO:none")
                     for a, b, r, s in edges:
                         print("TOPO_EDGE:N{0}-N{1}|RSSI:{2}|SNR:{3:.1f}".format(a, b, r, s))
                     print("RX T from N{0} seq={1} nbrs={2}".format(
@@ -1022,6 +1043,14 @@ class MeshNetwork:
                         print("RX O from N{0} routes={1}".format(op.src, len(op.routes)))
                 except Exception as e:
                     print("orient decode err: {0}".format(e))
+            elif payload_str.startswith("RERR:"):
+                try:
+                    broken_dst = int(payload_str[5:])
+                    self.notify("MESH_ERR:RERR:{0}".format(broken_dst))
+                    self._set_mode(MODE_ACTIVE)
+                    print("RX RERR from N{0} broken dst=N{1}".format(pkt.src, broken_dst))
+                except ValueError:
+                    print("RERR: bad payload")
             # Drop broadcast control payloads on non-endpoint nodes (avoid
             # actuation commands flooding the network). Endpoint nodes still
             # process them so SERVO/PING/CAPS? work over broadcast.
@@ -1051,6 +1080,13 @@ class MeshNetwork:
                 print("DTN relay queue dst=N{0} mid={1}".format(pkt.dst, pkt.mid))
             else:
                 print("DROP relay no route dst=N{0} mid={1} control".format(pkt.dst, pkt.mid))
+            # RERR: flood a route-error back toward the originator; kick beaconing up.
+            self._set_mode(MODE_ACTIVE)
+            rerr_mid = (self.msg_id + 1) & 0xFF; self.msg_id = rerr_mid
+            self.radio.send(self.codec.encode_data(
+                self.node_id, pkt.src, 0, rerr_mid,
+                min(pkt.ttl, 3), "RERR:{0}".format(pkt.dst)), use_lbt=False)
+            print("TX RERR dst=N{0} back to N{1}".format(pkt.dst, pkt.src))
             return
         time.sleep(random.uniform(RELAY_JITTER_MIN_S, RELAY_JITTER_MAX_S))
         ok = self.radio.send(self.codec.encode_data(
@@ -1067,6 +1103,16 @@ def _relay_probability(rssi):
     if rssi > -75: return 0.65
     if rssi > -90: return 0.85
     return 0.97
+
+def _route_score(hops, rssi):
+    """Composite route metric. Lower score = better route.
+    ROUTE_RSSI_PER_HOP dB of RSSI advantage offsets 1 additional hop.
+    Example: 3-hop at -50 dBm scores 95; 2-hop at -110 dBm scores 140 → 3-hop wins.
+    """
+    if rssi is None or int(rssi) <= -999:
+        return int(hops) * ROUTE_RSSI_PER_HOP + 100  # no RSSI info: penalise
+    rssi_clamped = max(-130, min(-30, int(rssi)))
+    return int(hops) * ROUTE_RSSI_PER_HOP - rssi_clamped
 
 def _is_control_payload(payload):
     return str(payload).startswith(CONTROL_PREFIXES)
