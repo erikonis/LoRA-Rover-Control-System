@@ -21,7 +21,6 @@ class MeshNetwork:
         self.neighbors = NeighborTable(expire_s=config.NEIGHBOR_EXPIRE_S)
         self.routes = RouteTable(
             expire_s=config.ROUTE_EXPIRE_S,
-            switch_margin=config.ROUTE_SWITCH_MARGIN,
             rssi_margin_db=config.ROUTE_RSSI_MARGIN_DB,
         )
         self.dtn = DtnQueue(
