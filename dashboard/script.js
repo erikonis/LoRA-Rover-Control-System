@@ -214,18 +214,21 @@ function onDisconnect() {
 }
 
 async function send(cmd) {
-    if (!writeChar) return;
+    if (!writeChar) return false;
     const data = new TextEncoder().encode(cmd);
     try {
         if (writeChar.properties.writeWithoutResponse) await writeChar.writeValueWithoutResponse(data);
         else await writeChar.writeValue(data);
-    } catch (e) { log('Tx Error: ' + e); }
+        return true;
+    } catch (e) {
+        log('Tx Error: ' + e);
+        return false;
+    }
 }
 
 async function transportSend(cmd) {
     if (writeChar) {
-        await send(cmd);
-        return true;
+        return await send(cmd);
     }
     log('No active BLE or serial transport.');
     return false;
@@ -242,7 +245,7 @@ function handleControlData(e) {
     if (msg.startsWith("MESH_ROUTE:"))  { handleMeshRoute(msg.substring(11)); return; }
     if (msg.startsWith("MESH_NB:"))     { handleMeshNeighbor(msg.substring(8)); return; }
     if (msg.startsWith("MESH_PING:"))   { /* heartbeat — silent */ return; }
-    if (msg.startsWith("MESH_ERR:"))    { log("node_error: " + msg.substring(9)); return; }
+    if (msg.startsWith("MESH_ERR:"))    { handleMeshErr(msg.substring(9)); return; }
     if (msg.startsWith("MESH_DROP:"))   { log("node_drop: " + msg.substring(10)); return; }
     if (msg.startsWith("MESH_TOPOLOGY:")) { handleMeshTopology(msg.substring(13)); return; }
     if (msg.startsWith("MESH_NODE_ADD:")) { handleMeshNodeAdd(parseInt(msg.substring(14))); return; }
@@ -250,6 +253,40 @@ function handleControlData(e) {
     if (msg.startsWith("MESH_SF:"))         { updateSfDisplay(parseInt(msg.substring(8))); return; }
 
     log("rx: " + msg);
+}
+
+function handleMeshErr(text) {
+    const err = String(text || '');
+    log("node_error: " + err);
+    const noRoute = err.match(/^NO_ROUTE:(\d+)$/);
+    if (!noRoute) return;
+    const failedDst = noRoute[1];
+    const selected = _selectedControlEndpoint();
+    if (!selected || String(selected.id) !== failedDst) return;
+    if (_ctlPending) {
+        _ctlPending = false;
+        _ctlAutoChain = false;
+        _ctlMotion = null;
+        if (_ctlAckTimer) { clearTimeout(_ctlAckTimer); _ctlAckTimer = null; }
+        if (_ctlAckWait && _ctlAckWait.timer) { clearTimeout(_ctlAckWait.timer); _ctlAckWait = null; }
+        ctlLog('route failed to N' + failedDst + '; waypoint chain cancelled', 'ack-err');
+        updateControlMap();
+        updateWaypointList();
+        return;
+    }
+    if (_ctlLastMove && (Date.now() - _ctlLastMove.at) <= 2000) {
+        _ctlRoverX = _ctlLastMove.x;
+        _ctlRoverY = _ctlLastMove.y;
+        _ctlVisualRoverX = _ctlLastMove.visualX;
+        _ctlVisualRoverY = _ctlLastMove.visualY;
+        _ctlMotion = null;
+        while (_ctlTrail.length > _ctlLastMove.trailLen) _ctlTrail.pop();
+        _ctlLastMove = null;
+        _ctlRebuildSegments();
+        updateControlMap();
+        updateWaypointList();
+        ctlLog('route failed to N' + failedDst + '; local move reverted', 'ack-err');
+    }
 }
 
 // ── Topology graph handlers ─────────────────────────────────────────────────
@@ -1126,6 +1163,12 @@ function handleMeshRx(data) {
     const payload = parts.slice(6).join('|');
     const hops    = TTL_DEFAULT - ttl;
 
+    if (isControlPayload(payload)) {
+        log(`mesh_rx ctrl N${src}→N${dst} "${payload}"`);
+    }
+
+    _ctlConsumeAck(src, payload);
+
     meshMsgCount++;
     document.getElementById('meshMsgCount').innerText = meshMsgCount;
 
@@ -1172,6 +1215,9 @@ function handleMeshTx(data) {
     const payload = parts.slice(5).join('|');
     const dstLabel = dst === '0' ? 'broadcast' : `→ N${dst}`;
     addMeshLog(`→ TX [${dstLabel}] "${payload}"`, 'tx');
+    if (isControlPayload(payload)) {
+        log(`mesh_tx ctrl ${dstLabel} "${payload}"`);
+    }
 }
 
 function addMeshLog(msg, type) {
@@ -2077,9 +2123,13 @@ async function loraParrotTest() {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 let _ctlBearing = 0;          // compass bearing: 0=N, 90=E, 180=S, 270=W
-let _ctlSpeed   = 2.5;        // simulation speed in px/frame
+let _ctlSpeed   = 2.5;        // movement speed in grid cells per second
 let _ctlRoverX  = 0, _ctlRoverY = 0;  // world coordinates: +X east, +Y north
 let _ctlMapW = 700, _ctlMapH = 560, _ctlMapReady = false;
+const CTL_VIEW_W = 700;
+const CTL_VIEW_H = 560;
+const CTL_GRID = 40;
+const CTL_FRESH_ENDPOINT_MS = STALE_TIMEOUT_MS;
 let _waypoints  = [];         // pending world targets: {x,y,bearing,distance,speed}
 let _ctlTrail   = [];         // completed simulated segments
 let _ctlPending = false;
@@ -2089,9 +2139,13 @@ let _ctlVisualRoverX = 0, _ctlVisualRoverY = 0, _ctlVisualBearing = 0;
 let _ctlDrawRaf = 0, _ctlMotion = null;
 let _ctlHoverWp = -1, _ctlDragWp = -1, _ctlDragMoved = false;
 let _ctlPointerStart = null;
+let _ctlLastMove = null;
+let _ctlAckWait = null;
 
 function initControlTab() {
     drawCompass();
+    const bearingInput = document.getElementById('bearingInput');
+    setBearing(bearingInput ? bearingInput.value : _ctlBearing, true);
     const sel = document.getElementById('controlDstSelect');
     if (sel && !sel.dataset.bound) {
         sel.dataset.bound = '1';
@@ -2104,6 +2158,10 @@ function initControlTab() {
     _updateControlLock();
 }
 
+function _ctlNodeIsFresh(node) {
+    return !!(node && (Date.now() - (node.lastSeen || 0)) <= CTL_FRESH_ENDPOINT_MS);
+}
+
 function updateControlDstSelect() {
     const sel = document.getElementById('controlDstSelect');
     if (!sel) return;
@@ -2113,6 +2171,8 @@ function updateControlDstSelect() {
         if (n.id === meshMyId) return;
         if ((n._fade || 0) >= 1) return;
         if ((n.role || '').toUpperCase() !== 'E') return;
+        if (!n._hasLinks) return;
+        if (!_ctlNodeIsFresh(n)) return;
         const opt = document.createElement('option');
         opt.value = String(n.id);
         opt.textContent = 'N' + n.id + (n.role ? ' [' + n.role + ']' : '');
@@ -2131,7 +2191,80 @@ function _selectedControlEndpoint() {
     if (!node) return null;
     if ((node.role || '').toUpperCase() !== 'E') return null;
     if ((node._fade || 0) >= 1 || node.gone) return null;
+    if (!node._hasLinks) return null;
+    if (!_ctlNodeIsFresh(node)) return null;
     return { id: dst, node };
+}
+
+function _controlTransportReady() {
+    return !!(writeChar || (_serialWriter && _serialMyId));
+}
+
+function _controlSendTarget() {
+    const endpoint = _selectedControlEndpoint();
+    if (!endpoint) return { ok: false, reason: 'select a live endpoint first' };
+    if (!_controlTransportReady()) return { ok: false, reason: 'connect BLE or USB before sending' };
+    return { ok: true, endpoint };
+}
+
+async function _ctlSendEndpointCommand(dst, cmd, mirrorLog = true) {
+    try {
+        if (writeChar) {
+            const ok = await send('SEND_NODE:' + dst + ':' + cmd);
+            if (!ok) return false;
+        } else if (_serialWriter && _serialMyId) {
+            await _serialWriter.write('TO:' + dst + ':' + cmd + '\n');
+        } else {
+            return false;
+        }
+        if (mirrorLog) addMeshLog('-> rover [' + dst + ']: "' + cmd + '"', 'tx');
+        return true;
+    } catch (e) {
+        ctlLog('send failed: ' + (e && e.message ? e.message : e), 'ack-err');
+        return false;
+    }
+}
+
+function _ctlConsumeAck(src, payload) {
+    if (!_ctlAckWait) return false;
+    if (String(src) !== String(_ctlAckWait.dst)) return false;
+    if (payload === ('ACK:CTRL:' + _ctlAckWait.cmd)) {
+        const wait = _ctlAckWait;
+        _ctlAckWait = null;
+        if (wait.timer) clearTimeout(wait.timer);
+        wait.resolve(payload);
+        return true;
+    }
+    if (payload === ('ERROR:CTRL:' + _ctlAckWait.cmd) || payload === 'ERROR:ENDPOINT:UNSUPPORTED') {
+        const wait = _ctlAckWait;
+        _ctlAckWait = null;
+        if (wait.timer) clearTimeout(wait.timer);
+        wait.reject(new Error(payload));
+        return true;
+    }
+    return false;
+}
+
+async function _ctlSendEndpointCommandAwaitAck(dst, cmd, timeoutMs = 4500) {
+    if (_ctlAckWait) {
+        ctlLog('control busy: waiting for previous ACK', 'ack-err');
+        return false;
+    }
+    const sent = await _ctlSendEndpointCommand(dst, cmd);
+    if (!sent) return false;
+    try {
+        await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+                if (_ctlAckWait && _ctlAckWait.timer === timer) _ctlAckWait = null;
+                reject(new Error('ACK timeout for ' + cmd));
+            }, timeoutMs);
+            _ctlAckWait = { dst: String(dst), cmd: String(cmd), resolve, reject, timer };
+        });
+        return true;
+    } catch (e) {
+        ctlLog((e && e.message) ? e.message : ('ACK failed for ' + cmd), 'ack-err');
+        return false;
+    }
 }
 
 // ── Compass ──────────────────────────────────────────────────────────────
@@ -2182,8 +2315,9 @@ function updateCompassNeedle() {
     document.getElementById('bearingInput').value = _ctlBearing.toFixed(1);
 }
 
-function setBearing(deg) {
+function setBearing(deg, immediate = true) {
     _ctlBearing = ((parseFloat(deg) || 0) % 360 + 360) % 360;
+    if (immediate) _ctlVisualBearing = _ctlBearing;
     updateCompassNeedle();
     updateControlMap();
 }
@@ -2229,18 +2363,29 @@ function _ctlResizeCanvas() {
     if (!canvas) return null;
     const wrap = canvas.parentElement;
     if (!wrap) return canvas;
-    const nextW = Math.max(320, Math.floor(wrap.clientWidth || canvas.clientWidth || _ctlMapW));
-    const nextH = Math.max(240, Math.floor(wrap.clientHeight || canvas.clientHeight || _ctlMapH));
+    const wrapW = Math.max(320, Math.floor(wrap.clientWidth || canvas.clientWidth || CTL_VIEW_W));
+    const wrapH = Math.max(240, Math.floor(wrap.clientHeight || canvas.clientHeight || CTL_VIEW_H));
+    const aspect = CTL_VIEW_W / CTL_VIEW_H;
+    let cssW = wrapW;
+    let cssH = Math.round(cssW / aspect);
+    if (cssH > wrapH) {
+        cssH = wrapH;
+        cssW = Math.round(cssH * aspect);
+    }
+    const nextW = CTL_VIEW_W;
+    const nextH = CTL_VIEW_H;
     const dpr = Math.max(1, window.devicePixelRatio || 1);
     const needResize = canvas.width !== Math.round(nextW * dpr) ||
-        canvas.height !== Math.round(nextH * dpr);
+        canvas.height !== Math.round(nextH * dpr) ||
+        canvas.style.width !== cssW + 'px' ||
+        canvas.style.height !== cssH + 'px';
     if (needResize) {
         _ctlMapReady = true;
         _ctlMapW = nextW; _ctlMapH = nextH;
         canvas.width = Math.round(nextW * dpr);
         canvas.height = Math.round(nextH * dpr);
-        canvas.style.width = nextW + 'px';
-        canvas.style.height = nextH + 'px';
+        canvas.style.width = cssW + 'px';
+        canvas.style.height = cssH + 'px';
     }
     const ctx = canvas.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -2266,7 +2411,10 @@ function _ctlScreenToWorld(x, y) {
 
 function _ctlEventToCanvas(e, canvas) {
     const rect = canvas.getBoundingClientRect();
-    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    return {
+        x: (e.clientX - rect.left) * (_ctlMapW / Math.max(1, rect.width)),
+        y: (e.clientY - rect.top) * (_ctlMapH / Math.max(1, rect.height))
+    };
 }
 
 function _ctlClampPoint(x, y) {
@@ -2279,6 +2427,39 @@ function _ctlClampPoint(x, y) {
         x: Math.max(minX, Math.min(maxX, x)),
         y: Math.max(minY, Math.min(maxY, y))
     };
+}
+
+function _ctlWrapCoord(value, minValue, maxValue) {
+    const range = maxValue - minValue;
+    if (!(range > 0)) return value;
+    let wrapped = value;
+    while (wrapped < minValue) wrapped += range;
+    while (wrapped > maxValue) wrapped -= range;
+    return wrapped;
+}
+
+function _ctlWrapPoint(x, y) {
+    const margin = 18;
+    const minX = -_ctlMapW / 2 + margin;
+    const maxX =  _ctlMapW / 2 - margin;
+    const minY = -_ctlMapH / 2 + margin;
+    const maxY =  _ctlMapH / 2 - margin;
+    return {
+        x: _ctlWrapCoord(x, minX, maxX),
+        y: _ctlWrapCoord(y, minY, maxY)
+    };
+}
+
+function _ctlWrapDelta(from, to, minValue, maxValue) {
+    const range = maxValue - minValue;
+    if (!(range > 0)) return to - from;
+    let delta = to - from;
+    if (Math.abs(delta) <= range / 2) return delta;
+    return delta > 0 ? delta - range : delta + range;
+}
+
+function _ctlSpeedPxPerSec(speed = _ctlSpeed) {
+    return Math.max(1, Number(speed || 0) * CTL_GRID);
 }
 
 function _ctlPlanOrigin() {
@@ -2329,8 +2510,16 @@ function _ctlEaseOutCubic(t) {
 
 function _ctlStartMotion(x1, y1, x2, y2, delayMs, durationMs) {
     const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+    const margin = 18;
+    const minX = -_ctlMapW / 2 + margin;
+    const maxX =  _ctlMapW / 2 - margin;
+    const minY = -_ctlMapH / 2 + margin;
+    const maxY =  _ctlMapH / 2 - margin;
     _ctlMotion = {
         x1, y1, x2, y2,
+        dx: _ctlWrapDelta(x1, x2, minX, maxX),
+        dy: _ctlWrapDelta(y1, y2, minY, maxY),
+        minX, maxX, minY, maxY,
         start: now + Math.max(0, delayMs || 0),
         duration: Math.max(180, durationMs || 180)
     };
@@ -2348,8 +2537,8 @@ function _ctlCurrentVisualPose(ts) {
             _ctlMotion = null;
         } else {
             const p = _ctlEaseOutCubic(Math.max(0, t));
-            targetX = _ctlMotion.x1 + (_ctlMotion.x2 - _ctlMotion.x1) * p;
-            targetY = _ctlMotion.y1 + (_ctlMotion.y2 - _ctlMotion.y1) * p;
+            targetX = _ctlWrapCoord(_ctlMotion.x1 + _ctlMotion.dx * p, _ctlMotion.minX, _ctlMotion.maxX);
+            targetY = _ctlWrapCoord(_ctlMotion.y1 + _ctlMotion.dy * p, _ctlMotion.minY, _ctlMotion.maxY);
         }
         _ctlVisualRoverX = targetX;
         _ctlVisualRoverY = targetY;
@@ -2366,28 +2555,28 @@ function _ctlCurrentVisualPose(ts) {
 }
 
 function _ctlDrawGrid(ctx, w, h) {
-    ctx.fillStyle = '#F6F9FC';
+    ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, w, h);
-    const grid = 40;
+    const grid = CTL_GRID;
     const minX = -w / 2, maxX = w / 2;
     const minY = -h / 2, maxY = h / 2;
     for (let gx = Math.ceil(minX / grid) * grid; gx <= maxX; gx += grid) {
         const p = _ctlWorldToScreen(gx, 0);
         const major = Math.abs(gx % 200) < 0.001;
-        ctx.strokeStyle = major ? '#D8DEE4' : '#EAEFF4';
-        ctx.lineWidth = major ? 1 : 0.5;
+        ctx.strokeStyle = major ? '#8C959F' : '#D0D7DE';
+        ctx.lineWidth = major ? 1.1 : 0.7;
         ctx.beginPath(); ctx.moveTo(p.x + 0.5, 0); ctx.lineTo(p.x + 0.5, h); ctx.stroke();
     }
     for (let gy = Math.ceil(minY / grid) * grid; gy <= maxY; gy += grid) {
         const p = _ctlWorldToScreen(0, gy);
         const major = Math.abs(gy % 200) < 0.001;
-        ctx.strokeStyle = major ? '#D8DEE4' : '#EAEFF4';
-        ctx.lineWidth = major ? 1 : 0.5;
+        ctx.strokeStyle = major ? '#8C959F' : '#D0D7DE';
+        ctx.lineWidth = major ? 1.1 : 0.7;
         ctx.beginPath(); ctx.moveTo(0, p.y + 0.5); ctx.lineTo(w, p.y + 0.5); ctx.stroke();
     }
     const origin = _ctlWorldToScreen(0, 0);
-    ctx.strokeStyle = 'rgba(9, 105, 218, 0.28)';
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(31, 35, 40, 0.55)';
+    ctx.lineWidth = 1.3;
     ctx.beginPath(); ctx.moveTo(origin.x, 0); ctx.lineTo(origin.x, h); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(0, origin.y); ctx.lineTo(w, origin.y); ctx.stroke();
 }
@@ -2405,26 +2594,96 @@ function _ctlDrawSegment(ctx, x1, y1, x2, y2, color, dashed) {
 
 function _ctlDrawRover(ctx, pose) {
     const p = _ctlWorldToScreen(pose.x, pose.y);
-    const headingRad = pose.bearing * Math.PI / 180;
+    const headingRad = _ctlNormBearing(pose.bearing) * Math.PI / 180;
     const v = _ctlBearingVector(pose.bearing);
     ctx.save();
-    ctx.shadowColor = 'rgba(9, 105, 218, 0.20)';
-    ctx.shadowBlur = 14;
-    ctx.strokeStyle = 'rgba(9, 105, 218, 0.34)';
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(13, 71, 161, 0.22)';
+    ctx.lineWidth = 1.4;
     ctx.beginPath();
     ctx.moveTo(p.x, p.y);
-    ctx.lineTo(p.x + v.x * 56, p.y - v.y * 56);
+    ctx.lineTo(p.x + v.x * 62, p.y - v.y * 62);
     ctx.stroke();
-    ctx.save(); ctx.translate(p.x, p.y);
+
+    ctx.save();
+    ctx.translate(p.x, p.y);
     ctx.rotate(headingRad);
-    ctx.fillStyle = '#1d3557'; ctx.strokeStyle = '#0969DA'; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(0, -30); ctx.lineTo(-20, 22); ctx.lineTo(0, 12); ctx.lineTo(20, 22); ctx.closePath();
-    ctx.fill(); ctx.stroke();
+
+    ctx.shadowColor = 'rgba(31, 35, 40, 0.16)';
+    ctx.shadowBlur = 8;
+    ctx.fillStyle = '#7D8590';
+    ctx.strokeStyle = '#30363D';
+    ctx.lineWidth = 1.4;
+    _ctlRoundRect(ctx, -21, -16, 6, 12, 2); ctx.fill(); ctx.stroke();
+    _ctlRoundRect(ctx, 15, -16, 6, 12, 2); ctx.fill(); ctx.stroke();
+    _ctlRoundRect(ctx, -21, 4, 6, 12, 2); ctx.fill(); ctx.stroke();
+    _ctlRoundRect(ctx, 15, 4, 6, 12, 2); ctx.fill(); ctx.stroke();
+
+    ctx.fillStyle = '#0B4F8A';
+    ctx.strokeStyle = '#1F2328';
+    ctx.lineWidth = 2;
+    _ctlRoundRect(ctx, -14, -22, 28, 44, 6);
+    ctx.fill();
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+
+    ctx.fillStyle = '#0F6CBD';
+    ctx.beginPath();
+    ctx.moveTo(0, -31);
+    ctx.lineTo(-11, -17);
+    ctx.lineTo(11, -17);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#1E6FB9';
+    _ctlRoundRect(ctx, -9, -9, 18, 18, 4);
+    ctx.fill();
+
+    ctx.fillStyle = '#B6D6EE';
+    _ctlRoundRect(ctx, -7, -13, 14, 8, 2);
+    ctx.fill();
+    ctx.fillStyle = '#73A9D8';
+    _ctlRoundRect(ctx, -7, 5, 14, 5, 2);
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(230, 237, 243, 0.32)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(-8, -1);
+    ctx.lineTo(8, -1);
+    ctx.moveTo(-8, 13);
+    ctx.lineTo(8, 13);
+    ctx.stroke();
+
+    ctx.fillStyle = '#F2CC60';
+    ctx.beginPath();
+    ctx.arc(-5.5, -19, 1.7, 0, Math.PI * 2);
+    ctx.arc(5.5, -19, 1.7, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#1F2328';
+    _ctlRoundRect(ctx, -4, 17, 8, 6, 2);
+    ctx.fill();
+
     ctx.restore();
-    ctx.fillStyle = '#0969DA';
+
+    ctx.fillStyle = '#1F2328';
     ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, Math.PI * 2); ctx.fill();
     ctx.restore();
+}
+
+function _ctlRoundRect(ctx, x, y, w, h, r) {
+    const radius = Math.min(r, Math.abs(w) / 2, Math.abs(h) / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + radius, y);
+    ctx.lineTo(x + w - radius, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+    ctx.lineTo(x + w, y + h - radius);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+    ctx.lineTo(x + radius, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+    ctx.lineTo(x, y + radius);
+    ctx.quadraticCurveTo(x, y, x + radius, y);
+    ctx.closePath();
 }
 
 function updateControlMap() {
@@ -2610,7 +2869,9 @@ function clearWaypoints() {
     _waypoints = [];
     _ctlAutoChain = false;
     if (_ctlAckTimer) { clearTimeout(_ctlAckTimer); _ctlAckTimer = null; }
+    if (_ctlAckWait && _ctlAckWait.timer) { clearTimeout(_ctlAckWait.timer); _ctlAckWait = null; }
     _ctlPending = false;
+    _ctlLastMove = null;
     _ctlHoverWp = -1;
     _ctlDragWp = -1;
     updateControlMap();
@@ -2623,12 +2884,14 @@ function resetControlSim() {
     _ctlAutoChain = false;
     _ctlPending = false;
     if (_ctlAckTimer) { clearTimeout(_ctlAckTimer); _ctlAckTimer = null; }
+    if (_ctlAckWait && _ctlAckWait.timer) { clearTimeout(_ctlAckWait.timer); _ctlAckWait = null; }
     _ctlRoverX = 0;
     _ctlRoverY = 0;
     _ctlVisualRoverX = 0;
     _ctlVisualRoverY = 0;
     _ctlVisualBearing = _ctlBearing;
     _ctlMotion = null;
+    _ctlLastMove = null;
     _ctlHoverWp = -1;
     _ctlDragWp = -1;
     updateControlMap();
@@ -2693,33 +2956,27 @@ function _ctlApplyRoverCommand(cmd) {
     }
 }
 
-function sendRoverCmd(cmd) {
-    const endpoint = _selectedControlEndpoint();
-    if (!endpoint) {
-        ctlLog('select a live endpoint first', 'ack-err');
+async function sendRoverCmd(cmd) {
+    const target = _controlSendTarget();
+    if (!target.ok) {
+        ctlLog(target.reason, 'ack-err');
         _updateControlLock();
         return false;
     }
-    const dst = endpoint.id;
-    if (writeChar) {
-        send('SEND_NODE:' + dst + ':' + cmd);
-        _ctlApplyRoverCommand(cmd);
-        ctlLog('sent: ' + cmd, 'ack-pending');
-        return true;
-    } else if (_serialWriter && _serialMyId) {
-        _serialWriter.write('TO:' + dst + ':' + cmd + '\n');
-        addMeshLog('-> rover [' + dst + ']: "' + cmd + '"', 'tx');
-        _ctlApplyRoverCommand(cmd);
-        ctlLog('sent: ' + cmd, 'ack-pending');
-        return true;
-    } else {
-        ctlLog('connect BLE or USB before sending', 'ack-err');
+    const dst = target.endpoint.id;
+    ctlLog('sent: ' + cmd + ' (awaiting ACK)', 'ack-pending');
+    const acked = await _ctlSendEndpointCommandAwaitAck(dst, cmd);
+    if (!acked) {
+        _updateControlLock();
         return false;
     }
+    _ctlApplyRoverCommand(cmd);
+    ctlLog('ack: ' + cmd, 'ack-ok');
+    return true;
 }
 
 function _isControlLocked() {
-    return !_selectedControlEndpoint();
+    return !_controlSendTarget().ok;
 }
 
 function _updateControlLock() {
@@ -2728,47 +2985,52 @@ function _updateControlLock() {
     const label = document.getElementById('controlEndpointLabel');
     const endpoint = _selectedControlEndpoint();
     const dst = endpoint?.id || '0';
-    const locked = _isControlLocked();
+    const target = _controlSendTarget();
+    const locked = !target.ok;
     if (wrap) wrap.classList.toggle('control-locked', locked);
     document.querySelectorAll('.rover-send').forEach(btn => { btn.disabled = locked; });
-    if (overlay) overlay.querySelector('span').textContent = locked ? 'select a live endpoint to send' : 'target N' + dst;
-    if (label) label.textContent = locked ? 'no live endpoint selected' : 'target N' + dst;
+    if (overlay) overlay.querySelector('span').textContent = locked ? target.reason : 'target N' + dst;
+    if (label) label.textContent = locked ? target.reason : 'target N' + dst;
 }
 
-function sendCurrentBearing() {
+async function sendCurrentBearing() {
+    if (!_controlSendTarget().ok) {
+        await sendRoverCmd('H:' + _ctlBearing.toFixed(1));
+        return;
+    }
     const input = document.getElementById('bearingInput');
     if (input) setBearing(input.value);
-    sendRoverCmd('H:' + _ctlBearing.toFixed(1));
+    await sendRoverCmd('H:' + _ctlBearing.toFixed(1));
 }
 
-function sendCurrentSpeed() {
-    sendRoverCmd('V:' + _ctlSpeed.toFixed(1));
+async function sendCurrentSpeed() {
+    await sendRoverCmd('V:' + _ctlSpeed.toFixed(1));
 }
 
-function sendFwd() {
+async function sendFwd() {
     const amt = parseInt(document.getElementById('fwdAmount')?.value || '500');
     const unit = document.getElementById('fwdUnit')?.value || 'time';
     let px = amt;
     if (unit === 'dist') {
-        const ms = Math.round((amt / (_ctlSpeed * 60)) * 1000);
-        if (!sendRoverCmd('F:' + ms)) return;
+        const ms = Math.round((amt / _ctlSpeedPxPerSec()) * 1000);
+        if (!await sendRoverCmd('F:' + ms)) return;
     } else {
-        if (!sendRoverCmd('F:' + amt)) return;
-        px = Math.round(_ctlSpeed * 60 * (amt / 1000));
+        if (!await sendRoverCmd('F:' + amt)) return;
+        px = Math.round(_ctlSpeedPxPerSec() * (amt / 1000));
     }
     _ctlMoveRover(px);
 }
 
-function sendBack() {
+async function sendBack() {
     const amt = parseInt(document.getElementById('backAmount')?.value || '300');
     const unit = document.getElementById('backUnit')?.value || 'time';
     let px = amt;
     if (unit === 'dist') {
-        const ms = Math.round((amt / (_ctlSpeed * 60)) * 1000);
-        if (!sendRoverCmd('B:' + ms)) return;
+        const ms = Math.round((amt / _ctlSpeedPxPerSec()) * 1000);
+        if (!await sendRoverCmd('B:' + ms)) return;
     } else {
-        if (!sendRoverCmd('B:' + amt)) return;
-        px = Math.round(_ctlSpeed * 60 * (amt / 1000));
+        if (!await sendRoverCmd('B:' + amt)) return;
+        px = Math.round(_ctlSpeedPxPerSec() * (amt / 1000));
     }
     _ctlMoveRover(-px);
 }
@@ -2777,43 +3039,65 @@ function _ctlMoveRover(px) {
     if (!Number.isFinite(px) || px === 0) return;
     const v = _ctlBearingVector(_ctlBearing);
     const x1 = _ctlRoverX, y1 = _ctlRoverY;
-    const point = _ctlClampPoint(_ctlRoverX + v.x * px, _ctlRoverY + v.y * px);
-    const durationMs = Math.max(180, Math.min(1600, Math.round(Math.abs(px) / Math.max(1, _ctlSpeed * 60) * 1000)));
+    _ctlLastMove = {
+        at: Date.now(),
+        x: x1,
+        y: y1,
+        visualX: _ctlVisualRoverX,
+        visualY: _ctlVisualRoverY,
+        trailLen: _ctlTrail.length
+    };
+    const point = _ctlWrapPoint(_ctlRoverX + v.x * px, _ctlRoverY + v.y * px);
+    const durationMs = Math.max(180, Math.min(1600, Math.round(Math.abs(px) / _ctlSpeedPxPerSec() * 1000)));
     _ctlStartMotion(x1, y1, point.x, point.y, 0, durationMs);
     _ctlRoverX = point.x; _ctlRoverY = point.y;
-    _ctlTrail.push({ x1, y1, x2: point.x, y2: point.y });
+    if (Math.abs(point.x - x1) < (_ctlMapW / 2) && Math.abs(point.y - y1) < (_ctlMapH / 2)) {
+        _ctlTrail.push({ x1, y1, x2: point.x, y2: point.y });
+    }
     if (_ctlTrail.length > 80) _ctlTrail.shift();
     _ctlRebuildSegments();
     updateControlMap();
     updateWaypointList();
 }
 
-function sendNextWaypoint() {
+async function sendNextWaypoint() {
+    const target = _controlSendTarget();
+    if (!target.ok) { ctlLog(target.reason, 'ack-err'); _updateControlLock(); return; }
     if (_ctlPending) { ctlLog('waypoint already running', 'ack-pending'); return; }
     const idx = _waypoints.findIndex(w => !w.sent);
     if (idx < 0) { ctlLog('all waypoints done', 'ack-ok'); return; }
-    _executeWaypoint(idx);
+    await _executeWaypoint(idx);
 }
 
-function sendAllWaypoints() {
+async function sendAllWaypoints() {
+    const target = _controlSendTarget();
+    if (!target.ok) { ctlLog(target.reason, 'ack-err'); _updateControlLock(); return; }
     if (_ctlPending) { ctlLog('waypoint already running', 'ack-pending'); return; }
     if (!_waypoints.length) { _ctlAutoChain = false; ctlLog('all waypoints done', 'ack-ok'); return; }
     _ctlAutoChain = true;
-    _executeWaypoint(0);
+    await _executeWaypoint(0);
 }
 
-function _executeWaypoint(idx) {
+async function _executeWaypoint(idx) {
     if (idx < 0 || idx >= _waypoints.length) {
         _ctlPending = false;
         _ctlAutoChain = false;
         return;
     }
     const wp = _waypoints[idx];
-    const dst = document.getElementById('controlDstSelect')?.value || '0';
+    const target = _controlSendTarget();
+    if (!target.ok) {
+        _ctlPending = false;
+        _ctlAutoChain = false;
+        ctlLog(target.reason, 'ack-err');
+        _updateControlLock();
+        return;
+    }
+    const dst = target.endpoint.id;
     const bearing = wp.bearing;
     const distance = wp.distance;
     const speed = wp.speed || _ctlSpeed;
-    const pxPerSec = speed * 60;
+    const pxPerSec = _ctlSpeedPxPerSec(speed);
     const durationMs = Math.round((distance / pxPerSec) * 1000);
     const cmds = [
         'H:' + bearing.toFixed(1),
@@ -2821,11 +3105,10 @@ function _executeWaypoint(idx) {
     ];
     if (durationMs > 0) cmds.push('F:' + durationMs);
     _ctlPending = true;
-    if (durationMs > 0) _ctlStartMotion(_ctlRoverX, _ctlRoverY, wp.x, wp.y, 600, durationMs);
     updateControlMap();
     updateWaypointList();
     ctlLog('wp ' + (idx + 1) + ': bearing=' + bearing + ' dist=' + distance + 'px -> ' + cmds.join(', '), 'ack-pending');
-    _sendCmdChain(dst, cmds, 0, () => {
+    await _sendCmdChain(dst, cmds, 0, () => {
         const x1 = _ctlRoverX, y1 = _ctlRoverY;
         _ctlTrail.push({ x1, y1, x2: wp.x, y2: wp.y });
         if (_ctlTrail.length > 80) _ctlTrail.shift();
@@ -2834,36 +3117,41 @@ function _executeWaypoint(idx) {
         _waypoints.splice(idx, 1);
         _ctlRebuildSegments();
         _ctlPending = false;
+        _ctlLastMove = null;
         updateControlMap();
         updateWaypointList();
         ctlLog('wp ' + (idx + 1) + ' done', 'ack-ok');
         if (_waypoints.length && _ctlAutoChain) {
-            setTimeout(() => _executeWaypoint(0), 200);
+            setTimeout(() => { void _executeWaypoint(0); }, 200);
         } else {
             _ctlAutoChain = false;
         }
     });
 }
 
-function _sendCmdChain(dst, cmds, i, done) {
+async function _sendCmdChain(dst, cmds, i, done) {
     if (i >= cmds.length) { done(); return; }
     const cmd = cmds[i];
-    _ctlApplyRoverCommand(cmd);
-    let sent = false;
-    if (dst !== '0' && writeChar) {
-        send('SEND_NODE:' + dst + ':' + cmd);
-        sent = true;
-    } else if (dst !== '0' && _serialWriter && _serialMyId) {
-        _serialWriter.write('TO:' + dst + ':' + cmd + '\n');
-        sent = true;
+    ctlLog('  ' + cmd + ' (awaiting ACK)', 'ack-pending');
+    const acked = dst !== '0' ? await _ctlSendEndpointCommandAwaitAck(dst, cmd) : false;
+    if (!acked) {
+        _ctlPending = false;
+        _ctlAutoChain = false;
+        ctlLog('command chain aborted at ' + cmd, 'ack-err');
+        updateControlMap();
+        updateWaypointList();
+        return;
     }
-    if (sent) addMeshLog('-> rover [' + dst + ']: "' + cmd + '"', 'tx');
-    // Estimate time for this command + chain
+    _ctlApplyRoverCommand(cmd);
+    if (cmd.startsWith('F:')) {
+        const movingWp = _waypoints[0];
+        if (movingWp) _ctlStartMotion(_ctlRoverX, _ctlRoverY, movingWp.x, movingWp.y, 0, parseInt(cmd.slice(2)) || 180);
+    }
     let waitMs = 300; // default: turn/speed set
     if (cmd.startsWith('F:')) waitMs = parseInt(cmd.slice(2)) + 100;
     if (cmd.startsWith('B:')) waitMs = parseInt(cmd.slice(2)) + 100;
-    ctlLog('  ' + cmd + ' (wait ' + waitMs + 'ms)' + (sent ? '' : ' sim'), sent ? 'ack-pending' : 'ack-ok');
-    _ctlAckTimer = setTimeout(() => _sendCmdChain(dst, cmds, i + 1, done), waitMs);
+    ctlLog('  ack ' + cmd + ' (wait ' + waitMs + 'ms)', 'ack-ok');
+    _ctlAckTimer = setTimeout(() => { void _sendCmdChain(dst, cmds, i + 1, done); }, waitMs);
 }
 
 function ctlLog(msg, cls) {

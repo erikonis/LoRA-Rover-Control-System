@@ -411,7 +411,7 @@ input:focus {
 .mesh-node-row.gone-row  { opacity: 0.25; color: var(--ok); }
 
 /* serial */
-.mesh-send-row { display: flex; gap: 6px; }
+.mesh-send-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .mesh-send-row input { flex: 1; font-size: 12px; min-width: 0; }
 
 /* mesh main area */
@@ -717,6 +717,20 @@ body.resizing-y {
 
 .control-actions { display: flex; gap: 4px; flex-wrap: wrap; }
 .control-actions button { flex: 1 1 64px; }
+.rover-send:disabled,
+.waypoint-bar .rover-send:disabled,
+.control-actions .rover-send:disabled {
+    opacity: 0.38;
+    filter: grayscale(1);
+    cursor: not-allowed;
+    box-shadow: none;
+}
+.btn-primary.rover-send:disabled,
+.btn-danger.rover-send:disabled {
+    background: #D0D7DE !important;
+    border-color: #D0D7DE !important;
+    color: #8C959F !important;
+}
 
 /* grid map */
 .control-main {
@@ -724,12 +738,15 @@ body.resizing-y {
 }
 .control-map-wrap {
     flex: 1; position: relative; overflow: hidden;
-    background: #F6F9FC; border-bottom: 1px solid var(--border);
-    display: flex; align-items: stretch; justify-content: stretch;
+    background: #FFFFFF; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: center;
     min-height: 0;
 }
 .control-map-wrap canvas {
-    display: block; width: 100%; height: 100%; flex: 1 1 auto;
+    display: block; flex: 0 0 auto;
+    background: #FFFFFF;
+    border: 1px solid var(--border-sub);
+    box-shadow: 0 2px 8px rgba(31, 35, 40, 0.06);
     cursor: crosshair; touch-action: none;
 }
 #controlMap.hover-waypoint { cursor: grab; }
