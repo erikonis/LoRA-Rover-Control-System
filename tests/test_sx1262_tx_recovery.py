@@ -13,8 +13,9 @@ import sx1262
 class FakeTxRadio:
     send = sx1262.SX1262.send
 
-    def __init__(self, irq=0):
+    def __init__(self, irq=0, fail_write=False):
         self.irq = irq
+        self.fail_write = fail_write
         self.commands = []
         self.force_standby_calls = 0
         self.rx_mode_calls = 0
@@ -28,6 +29,8 @@ class FakeTxRadio:
         self.irq_mask = mask
 
     def _write(self, data):
+        if self.fail_write:
+            raise RuntimeError("SX1262 busy timeout")
         self.written.append(bytes(data))
 
     def _cmd(self, opcode, *args):
@@ -62,6 +65,14 @@ class Sx1262TxRecoveryTests(unittest.TestCase):
         radio = FakeTxRadio(irq=0)
 
         with self.assertRaisesRegex(RuntimeError, "SX1262 TX timeout"):
+            radio.send(b"H:1", timeout_ms=5000)
+
+        self.assertGreaterEqual(radio.force_standby_calls, 1)
+
+    def test_send_forces_standby_on_preflight_busy_timeout(self):
+        radio = FakeTxRadio(irq=sx1262._IRQ_TX_DONE, fail_write=True)
+
+        with self.assertRaisesRegex(RuntimeError, "SX1262 busy timeout"):
             radio.send(b"H:1", timeout_ms=5000)
 
         self.assertGreaterEqual(radio.force_standby_calls, 1)
