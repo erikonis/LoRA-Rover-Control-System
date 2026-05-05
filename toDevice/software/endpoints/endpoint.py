@@ -26,6 +26,7 @@ class GadgetEndpoint(BaseEndpoint):
         self.debug_enabled = False
         self.debug_target = int(config.ENDPOINT_DEBUG_TARGET_NODE)
         self._last_debug_s = time.monotonic()
+        self._debug_seq = 0
         self._recent_ctrl = {}
         self._pending_ctrl = {}
 
@@ -64,7 +65,8 @@ class GadgetEndpoint(BaseEndpoint):
         if now - self._last_debug_s < config.ENDPOINT_DEBUG_INTERVAL_S:
             return
         self._last_debug_s = now
-        mesh.send_data(self.debug_target, "P{0}".format(int(now)), allow_dtn=False)
+        self._debug_seq = self._debug_seq + 1
+        mesh.send_data(self.debug_target, "DEBUG:PING:{0}".format(self._debug_seq), allow_dtn=False)
 
     def on_local_command(self, command, mesh):
         text = str(command).strip()
@@ -74,8 +76,10 @@ class GadgetEndpoint(BaseEndpoint):
             if ":" in text:
                 text = "ENDPOINT:" + text
             else:
-                text = text.replace("DEBUG ", "ENDPOINT:DEBUG:", 1)
-                if text == "DEBUG":
+                rest = text[5:].strip()
+                if rest:
+                    text = "ENDPOINT:DEBUG:" + rest.replace(" ", ":")
+                else:
                     text = "ENDPOINT:DEBUG:ON"
             self._handle_debug_command(text, mesh.node_id, mesh)
             return True
@@ -117,7 +121,7 @@ class GadgetEndpoint(BaseEndpoint):
         self._expire_recent_ctrl(now)
         seen = self._recent_ctrl.get(ctrl_id)
         if seen == inner:
-            mesh.send_data(packet.src, "ACK:CTRL:{0}".format(payload), allow_dtn=False)
+            mesh.send_data(0, "ACK:CTRL:{0}".format(payload), allow_dtn=False)
             return
         pending = self._pending_ctrl.get(ctrl_id)
         if pending and pending.get("cmd") == inner:
@@ -147,14 +151,15 @@ class GadgetEndpoint(BaseEndpoint):
             return
         pending = self._pending_ctrl.pop(ctrl_id, None)
         if not pending:
+            print("SIM:ACK dropout ctrl_id={} (no pending entry)".format(ctrl_id))
             return
         wrapped = pending["wrapped"]
         cmd = pending["cmd"]
         if ok:
             self._recent_ctrl[ctrl_id] = cmd
-            mesh.send_data(pending["src"], "ACK:CTRL:{0}".format(wrapped), allow_dtn=False)
+            mesh.send_data(0, "ACK:CTRL:{0}".format(wrapped), allow_dtn=False)
         else:
-            mesh.send_data(pending["src"], "ERROR:CTRL:{0}".format(wrapped), allow_dtn=False)
+            mesh.send_data(0, "ERROR:CTRL:{0}".format(wrapped), allow_dtn=False)
 
     def _handle_servo(self, packet, mesh, payload):
         servo = self.capabilities.get("servo")

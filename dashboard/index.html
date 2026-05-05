@@ -172,9 +172,9 @@
                 <button type="button" class="btn-primary small" onclick="sendMesh()">↑</button>
             </div>
             <div class="mesh-send-row" style="margin-bottom:16px;">
-                <button type="button" class="btn-secondary small" onclick="sendEndpointDebug('ON')">debug_on</button>
-                <button type="button" class="btn-secondary small" onclick="sendEndpointDebug('STATUS')">debug_status</button>
-                <button type="button" class="btn-secondary small" onclick="sendEndpointDebug('OFF')">debug_off</button>
+                <button type="button" id="btnDebugOn" class="btn-secondary small" onclick="sendEndpointDebug('ON')">debug_on</button>
+                <button type="button" id="btnDebugStatus" class="btn-secondary small" onclick="sendEndpointDebug('STATUS')">debug_status</button>
+                <button type="button" id="btnDebugOff" class="btn-secondary small" onclick="sendEndpointDebug('OFF')">debug_off</button>
             </div>
             <div class="mesh-send-row" style="margin-bottom:16px;align-items:center;gap:6px;">
                 <button type="button" id="topoToggleBtn" class="btn-primary small"

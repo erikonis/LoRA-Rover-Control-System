@@ -1211,6 +1211,7 @@ function handleMeshRx(data) {
     }
 
     _ctlConsumeAck(src, payload);
+    _handleDebugAck(payload);
 
     meshMsgCount++;
     document.getElementById('meshMsgCount').innerText = meshMsgCount;
@@ -1357,6 +1358,37 @@ async function sendEndpointDebug(action) {
     log('No active BLE or serial transport.');
 }
 
+let _endpointDebugActive = false;
+
+function _updateDebugButtons() {
+    const btnOn = document.getElementById('btnDebugOn');
+    const btnOff = document.getElementById('btnDebugOff');
+    if (btnOn) btnOn.style.background = _endpointDebugActive ? 'var(--ok)' : '';
+    if (btnOff) btnOff.style.background = _endpointDebugActive ? '' : 'var(--err)';
+}
+
+function _handleDebugAck(payload) {
+    if (payload.startsWith('ACK:DEBUG:ON:')) {
+        _endpointDebugActive = true;
+        _updateDebugButtons();
+        addMeshLog('debug enabled, target N' + payload.split(':')[3], 'rx');
+    } else if (payload === 'ACK:DEBUG:OFF') {
+        _endpointDebugActive = false;
+        _updateDebugButtons();
+        addMeshLog('debug disabled', 'rx');
+    } else if (payload.startsWith('DEBUG:ON:')) {
+        _endpointDebugActive = true;
+        _updateDebugButtons();
+        addMeshLog('debug status: ON, target N' + payload.split(':')[2], 'rx');
+    } else if (payload === 'DEBUG:OFF:' || payload.startsWith('DEBUG:OFF:')) {
+        _endpointDebugActive = false;
+        _updateDebugButtons();
+        addMeshLog('debug status: OFF', 'rx');
+    } else if (payload.startsWith('DEBUG:PING:')) {
+        addMeshLog('debug ping #' + payload.split(':')[2], 'rx');
+    }
+}
+
 // ── Topology reporting toggle ───────────────────────────────────────────────
 
 let _topoReporting = true;
@@ -1471,8 +1503,8 @@ function normalizeSerialMeshLine(line) {
     return String(line)
         // CircuitPython can emit terminal-title OSC sequences around reload output.
         .replace(/\x1B\][\s\S]*?(?:\x07|\x1B\\)/g, '')
-        // Some browsers/log paths surface the OSC body without the leading ESC.
-        .replace(/\]0;[^\[]*(?=\[)/g, '')
+        // OSC body without leading ESC: ]0;…\ or ]0;… terminated by next structured token.
+        .replace(/\]0;.*?(?:\\|(?=[A-Z]{2,4}[_ ]))/g, '')
         .replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, '')
         .replace(/^\[\s*\d+(?:\.\d+)?\]\s*/, '')
         .trim();
@@ -1516,6 +1548,7 @@ async function _serialReadLoop(reader) {
                 if (dlv) {
                     const _src = parseInt(dlv[2]), _dst = parseInt(dlv[3]);
                     _ctlConsumeAck(_src, dlv[4]);
+                    _handleDebugAck(dlv[4]);
                     addSerialChatBubble(dlv[4], 'in', _dst === 0 ? 0 : _src);
                 }
 
@@ -1535,6 +1568,9 @@ async function _serialReadLoop(reader) {
                 // TX_H format: "TX_H N2|C|SF7" (from log_event)
                 const mId = parsed.match(/TX_H N(\d+)\|(\w)\|/);
                 if (mId) _serialMeshSetId(parseInt(mId[1]), mId[2]);
+                // TX_D fallback: source is always the local node (no role, but confirms ID)
+                const mTxD = parsed.match(/^TX_D N(\d+)[→\s]/);
+                if (mTxD && !_serialMyId) _serialMeshSetId(parseInt(mTxD[1]), null);
 
                 // RX_H format: "RX_H N1|E|rssi=-79 snr=13" (from log_event)
                 const mH = parsed.match(/RX_H N(\d+)\|(\w)\|rssi=(-?\d+)\s+snr=([-\d.]+)/);
@@ -1559,7 +1595,7 @@ async function _serialReadLoop(reader) {
                 if (mD) _serialMeshData(parseInt(mD[1]), parseInt(mD[4]), parseInt(mD[5]), parseFloat(mD[6]));
 
                 const mDAck = parsed.match(/RX D N(\d+)→(?:N(\d+)→)?N(\d+)\s+mid=\d+\s+ttl=\d+\s+rssi=-?\d+\s+snr=[-\d.]+\s+'(.*?)'/);
-                if (mDAck) _ctlConsumeAck(parseInt(mDAck[1]), mDAck[4]);
+                if (mDAck) { _ctlConsumeAck(parseInt(mDAck[1]), mDAck[4]); _handleDebugAck(mDAck[4]); }
 
                 // RX D with WELCOME payload
                 const mDw = parsed.match(/RX D N(\d+).*?'WELCOME:(\w)'/);
