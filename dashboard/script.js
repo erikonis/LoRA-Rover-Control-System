@@ -2592,16 +2592,10 @@ function _ctlEaseOutCubic(t) {
 
 function _ctlStartMotion(x1, y1, x2, y2, delayMs, durationMs) {
     const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
-    const margin = 18;
-    const minX = -_ctlMapW / 2 + margin;
-    const maxX =  _ctlMapW / 2 - margin;
-    const minY = -_ctlMapH / 2 + margin;
-    const maxY =  _ctlMapH / 2 - margin;
     _ctlMotion = {
         x1, y1, x2, y2,
-        dx: _ctlWrapDelta(x1, x2, minX, maxX),
-        dy: _ctlWrapDelta(y1, y2, minY, maxY),
-        minX, maxX, minY, maxY,
+        dx: x2 - x1,
+        dy: y2 - y1,
         start: now + Math.max(0, delayMs || 0),
         duration: Math.max(180, durationMs || 180)
     };
@@ -2619,8 +2613,8 @@ function _ctlCurrentVisualPose(ts) {
             _ctlMotion = null;
         } else {
             const p = _ctlEaseOutCubic(Math.max(0, t));
-            targetX = _ctlWrapCoord(_ctlMotion.x1 + _ctlMotion.dx * p, _ctlMotion.minX, _ctlMotion.maxX);
-            targetY = _ctlWrapCoord(_ctlMotion.y1 + _ctlMotion.dy * p, _ctlMotion.minY, _ctlMotion.maxY);
+            targetX = _ctlMotion.x1 + _ctlMotion.dx * p;
+            targetY = _ctlMotion.y1 + _ctlMotion.dy * p;
         }
         _ctlVisualRoverX = targetX;
         _ctlVisualRoverY = targetY;
