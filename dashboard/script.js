@@ -1236,7 +1236,7 @@ const CONTROL_PAYLOAD_PREFIXES = [
     'CMD:', 'ENDPOINT:', 'SERVO:', 'CAPS?', 'PING',
     'F', 'B', 'L', 'R', 'S', '+', '-',
     'H:', 'V:', 'HEADING:', 'SPEED:', 'FWD:', 'BACK:',
-    'MOVE:', 'REV:', 'CTRL:',
+    'MOVE:', 'REV:', 'CTRL:', 'ROV:',
 ];
 
 function isControlPayload(text) {
@@ -2266,6 +2266,29 @@ function _ctlWrapCommand(cmd) {
     return 'CTRL:' + String(_ctlCmdSeq) + ':' + String(cmd);
 }
 
+function _ctlEncodeRoverCommand(cmd) {
+    const text = String(cmd || '').trim();
+    if (!text) return text;
+    return text.startsWith('ROV:') ? text : ('ROV:' + text);
+}
+
+function _ctlAckTimeoutForCommand(cmd, speedOverride = null) {
+    const text = String(cmd || '').trim().toUpperCase();
+    const speed = Number.isFinite(speedOverride) && speedOverride > 0 ? speedOverride : _ctlSpeed;
+    if (text.startsWith('MOVE:')) {
+        const px = Math.abs(parseFloat(text.slice(5)) || 0);
+        return Math.max(4500, Math.round((px / _ctlSpeedPxPerSec(speed)) * 1000) + 3500);
+    }
+    if (text.startsWith('REV:')) {
+        const px = Math.abs(parseFloat(text.slice(4)) || 0);
+        return Math.max(4500, Math.round((px / _ctlSpeedPxPerSec(speed)) * 1000) + 3500);
+    }
+    if (text.startsWith('F:') || text.startsWith('B:')) {
+        return Math.max(4500, (parseInt(text.split(':')[1] || '0', 10) || 0) + 3500);
+    }
+    return 4500;
+}
+
 function cancelControlSends() {
     _ctlCancelRequested = true;
     _ctlPending = false;
@@ -2289,7 +2312,8 @@ async function _ctlSendEndpointCommandAwaitAck(dst, cmd, timeoutMs = 4500) {
         return false;
     }
     _ctlCancelRequested = false;
-    const wrapped = _ctlWrapCommand(cmd);
+    const wireCmd = _ctlEncodeRoverCommand(cmd);
+    const wrapped = _ctlWrapCommand(wireCmd);
     const maxAttempts = _ctlConfiguredRetryCount();
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         if (_ctlCancelRequested) {
@@ -2308,7 +2332,7 @@ async function _ctlSendEndpointCommandAwaitAck(dst, cmd, timeoutMs = 4500) {
                 }, timeoutMs);
                 _ctlAckWait = {
                     dst: String(dst),
-                    cmd: String(cmd),
+                    cmd: String(wireCmd),
                     wrapped: String(wrapped),
                     resolve,
                     reject,
@@ -3032,7 +3056,7 @@ async function sendRoverCmd(cmd) {
     }
     const dst = target.endpoint.id;
     ctlLog('sent: ' + cmd + ' (awaiting ACK)', 'ack-pending');
-    const acked = await _ctlSendEndpointCommandAwaitAck(dst, cmd);
+    const acked = await _ctlSendEndpointCommandAwaitAck(dst, cmd, _ctlAckTimeoutForCommand(cmd));
     if (!acked) {
         _updateControlLock();
         return false;
@@ -3084,27 +3108,15 @@ async function sendCurrentSpeed() {
 
 async function sendFwd() {
     const amt = parseInt(document.getElementById('fwdAmount')?.value || '500');
-    const unit = document.getElementById('fwdUnit')?.value || 'time';
-    let px = amt;
-    if (unit === 'dist') {
-        if (!await sendRoverCmd('MOVE:' + Math.round(amt))) return;
-    } else {
-        if (!await sendRoverCmd('F:' + amt)) return;
-        px = Math.round(_ctlSpeedPxPerSec() * (amt / 1000));
-    }
+    const px = Math.max(1, Math.round(amt));
+    if (!await sendRoverCmd('MOVE:' + px)) return;
     _ctlMoveRover(px);
 }
 
 async function sendBack() {
     const amt = parseInt(document.getElementById('backAmount')?.value || '300');
-    const unit = document.getElementById('backUnit')?.value || 'time';
-    let px = amt;
-    if (unit === 'dist') {
-        if (!await sendRoverCmd('REV:' + Math.round(amt))) return;
-    } else {
-        if (!await sendRoverCmd('B:' + amt)) return;
-        px = Math.round(_ctlSpeedPxPerSec() * (amt / 1000));
-    }
+    const px = Math.max(1, Math.round(amt));
+    if (!await sendRoverCmd('REV:' + px)) return;
     _ctlMoveRover(-px);
 }
 
@@ -3206,7 +3218,8 @@ async function _sendCmdChain(dst, cmds, i, done) {
     if (i >= cmds.length) { done(); return; }
     const cmd = cmds[i];
     ctlLog('  ' + cmd + ' (awaiting ACK)', 'ack-pending');
-    const acked = dst !== '0' ? await _ctlSendEndpointCommandAwaitAck(dst, cmd) : false;
+    const wp = _waypoints[0];
+    const acked = dst !== '0' ? await _ctlSendEndpointCommandAwaitAck(dst, cmd, _ctlAckTimeoutForCommand(cmd, wp?.speed || _ctlSpeed)) : false;
     if (!acked) {
         _ctlPending = false;
         _ctlAutoChain = false;
@@ -3219,21 +3232,22 @@ async function _sendCmdChain(dst, cmds, i, done) {
     if (cmd.startsWith('F:') || cmd.startsWith('MOVE:')) {
         const movingWp = _waypoints[0];
         if (movingWp) {
+            _ctlRoverX = movingWp.x;
+            _ctlRoverY = movingWp.y;
             let animMs = 180;
             if (cmd.startsWith('F:')) animMs = parseInt(cmd.slice(2)) || 180;
             else animMs = Math.max(180, Math.round((movingWp.distance / _ctlSpeedPxPerSec(movingWp.speed || _ctlSpeed)) * 1000));
-            _ctlStartMotion(_ctlRoverX, _ctlRoverY, movingWp.x, movingWp.y, 0, animMs);
+            _ctlStartMotion(_ctlVisualRoverX, _ctlVisualRoverY, movingWp.x, movingWp.y, 0, animMs);
         }
     }
     let waitMs = 300; // default: turn/speed set
-    if (cmd.startsWith('F:')) waitMs = parseInt(cmd.slice(2)) + 100;
-    if (cmd.startsWith('B:')) waitMs = parseInt(cmd.slice(2)) + 100;
+    if (cmd.startsWith('F:')) waitMs = 120;
+    if (cmd.startsWith('B:')) waitMs = 120;
     if (cmd.startsWith('MOVE:')) {
-        const movingWp = _waypoints[0];
-        waitMs = movingWp ? Math.max(300, Math.round((movingWp.distance / _ctlSpeedPxPerSec(movingWp.speed || _ctlSpeed)) * 1000) + 100) : 300;
+        waitMs = 120;
     }
     if (cmd.startsWith('REV:')) {
-        waitMs = Math.max(300, Math.round((Math.abs(parseFloat(cmd.slice(4)) || 0) / _ctlSpeedPxPerSec()) * 1000) + 100);
+        waitMs = 120;
     }
     ctlLog('  ack ' + cmd + ' (wait ' + waitMs + 'ms)', 'ack-ok');
     _ctlAckTimer = setTimeout(() => { void _sendCmdChain(dst, cmds, i + 1, done); }, waitMs);
@@ -3351,6 +3365,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const sidebar = document.querySelector('.glass-sidebar');
     const logPanel = document.getElementById('meshLog');
+    const waypointPanel = document.getElementById('waypointPanel');
+    const ackPanel = document.getElementById('ackPanel');
 
     initResizeHandle('sidebarResizeHandle', 'x',
         () => sidebar ? sidebar.offsetWidth : 260,
@@ -3374,6 +3390,26 @@ document.addEventListener('DOMContentLoaded', () => {
         () => { if (meshSim) meshResize({ recenter: false, heat: false }); }
     );
 
+    initResizeHandle('controlWaypointResizeHandle', 'y',
+        () => waypointPanel ? waypointPanel.offsetHeight : 190,
+        (h) => {
+            if (!waypointPanel) return;
+            const clamped = Math.max(42, Math.min(window.innerHeight * 0.45, h));
+            waypointPanel.style.height = clamped + 'px';
+        },
+        () => { updateControlMap(); }
+    );
+
+    initResizeHandle('controlAckResizeHandle', 'y',
+        () => ackPanel ? ackPanel.offsetHeight : 150,
+        (h) => {
+            if (!ackPanel) return;
+            const clamped = Math.max(42, Math.min(window.innerHeight * 0.35, h));
+            ackPanel.style.height = clamped + 'px';
+        },
+        () => { updateControlMap(); }
+    );
+
     // Restore saved sizes
     try {
         const savedSidebar = localStorage.getItem('mesh-sidebarResizeHandle');
@@ -3386,6 +3422,16 @@ document.addEventListener('DOMContentLoaded', () => {
             const h = Math.max(80, Math.min(window.innerHeight * 0.55, parseInt(savedLog, 10)));
             logPanel.style.height = h + 'px';
             logPanel.style.maxHeight = 'none';
+        }
+        const savedWp = localStorage.getItem('mesh-controlWaypointResizeHandle');
+        if (savedWp && waypointPanel) {
+            const h = Math.max(42, Math.min(window.innerHeight * 0.45, parseInt(savedWp, 10)));
+            waypointPanel.style.height = h + 'px';
+        }
+        const savedAck = localStorage.getItem('mesh-controlAckResizeHandle');
+        if (savedAck && ackPanel) {
+            const h = Math.max(42, Math.min(window.innerHeight * 0.35, parseInt(savedAck, 10)));
+            ackPanel.style.height = h + 'px';
         }
     } catch (_) { /* ignore */ }
 

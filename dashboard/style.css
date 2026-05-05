@@ -717,6 +717,18 @@ body.resizing-y {
 
 .control-actions { display: flex; gap: 4px; flex-wrap: wrap; }
 .control-actions button { flex: 1 1 64px; }
+.control-unit-chip {
+    flex: 0 0 42px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    background: var(--bg);
+    color: var(--text-dim);
+    font-size: 11px;
+    font-weight: 700;
+}
 .rover-send:disabled,
 .waypoint-bar .rover-send:disabled,
 .control-actions .rover-send:disabled {
@@ -765,7 +777,14 @@ body.resizing-y {
 .control-footer-panel {
     flex: 0 0 auto;
     border-top: 1px solid var(--border-sub);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--surface);
 }
+.control-resize-handle { background: var(--surface); }
+#waypointPanel { height: 190px; min-height: 42px; }
+#ackPanel { height: 150px; min-height: 42px; }
 
 /* waypoint bar */
 .waypoint-bar {
@@ -781,10 +800,13 @@ body.resizing-y {
 
 /* waypoint list */
 .waypoint-list {
-    max-height: 180px; min-height: 52px; overflow-y: auto; flex-shrink: 0;
+    height: 100%;
+    max-height: none;
+    min-height: 0;
+    overflow-y: auto;
+    flex: 1 1 auto;
     background: var(--bg); padding: 4px 12px;
     border-bottom: 1px solid var(--border-sub);
-    resize: vertical;
 }
 .waypoint-row {
     display: flex; align-items: center; gap: 8px;
@@ -813,11 +835,13 @@ body.resizing-y {
 
 /* ACK log */
 .ack-log {
-    height: 120px; min-height: 60px; flex-shrink: 0; overflow-y: auto;
+    height: 100%;
+    min-height: 0;
+    flex: 1 1 auto;
+    overflow-y: auto;
     background: var(--surface); padding: 6px 12px;
     font-family: var(--font); font-size: 10px; color: var(--text-dim);
     border-top: 1px solid var(--border-sub);
-    resize: vertical;
 }
 .ack-log .ack-ok  { color: var(--ok); }
 .ack-log .ack-err { color: var(--err); }
