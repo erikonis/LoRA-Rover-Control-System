@@ -74,7 +74,7 @@ ROUTE_RSSI_PER_HOP   = 15  # dB advantage that offsets 1 additional hop in compo
 # Routing mode: 1 = HOP_FIRST (fewer hops wins), 2 = RSSI_FIRST (best link quality wins)
 # Mode 1: rssi_per_hop=200 (hop difference >> RSSI range, hops always dominate)
 # Mode 2: rssi_per_hop=1  (RSSI dominates, 1 extra hop costs only 1 dB in score)
-ROUTING_MODE         = 1
+ROUTING_MODE         = 2  # 1=HOP_FIRST, 2=RSSI_FIRST (default)
 _ROUTING_RSSI_PER_HOP = {1: 200, 2: 1}
 
 RELAY_JITTER_MIN_S = 0.05
@@ -112,20 +112,35 @@ MODE_NORMAL = 2
 MODE_QUIET  = 3
 
 MODE_INTERVALS = {
-    # (hello_s, route_s, topo_max_s) — topology is event-driven, topo_max is fallback
-    MODE_BOOT:   (5,   5,   120),
-    MODE_ACTIVE: (10,  10,  120),
-    MODE_NORMAL: (10,  30,  300),
-    MODE_QUIET:  (30,  60,  600),
+    # (hello_s, route_s, topo_max_s)
+    # topo_max_s = fallback T: report interval (event-driven fires sooner on RSSI change).
+    # Dashboard grey = 1.5 × topo_max_s, gone = 3 × topo_max_s.
+    MODE_BOOT:   (5,  5,  5),   # aggressive: topology visible in <5s
+    MODE_ACTIVE: (5,  10, 10),  # every 10s: links settle quickly
+    MODE_NORMAL: (10, 30, 30),  # every 30s: balanced
+    MODE_QUIET:  (30, 60, 90),  # every 90s: stable network, low air-time
 }
 
-MGMT_TX_GAP_S      = 0.75  # minimum gap between periodic H/R/T packets
-ROUTE_TX_OFFSET_S  = 1.0   # stagger route ads after hello
-TOPO_TX_OFFSET_S   = 2.0   # stagger topology after hello/route
-TOPO_CHANGE_RSSI_DB = 6    # RSSI change that triggers an immediate topology report
-BOOT_DURATION      = 60    # seconds in BOOT before transitioning to NORMAL
-STABLE_CHECKS      = 4     # consecutive stable checks before downgrading mode
-RSSI_CHANGE_THRESH = 6     # dB change that counts as a topology change
+# Route metric hysteresis per mode: tighter in ACTIVE to accept better routes fast,
+# looser in QUIET to resist flapping on minor RSSI variance.
+_MODE_RSSI_MARGIN = {MODE_ACTIVE: 2, MODE_NORMAL: 4, MODE_QUIET: 6}
+
+MGMT_TX_GAP_S       = 0.75  # minimum gap between periodic H/R/T packets
+ROUTE_TX_OFFSET_S   = 1.0   # stagger route ads after hello
+TOPO_TX_OFFSET_S    = 2.0   # stagger topology after hello/route
+TOPO_CHANGE_RSSI_DB = 4     # RSSI change that triggers an immediate topology report
+BOOT_DURATION       = 30    # seconds in BOOT before transitioning to ACTIVE
+# Stable-period thresholds (each period = _last_mode_check interval ≈ 10s)
+ACTIVE_STABLE_CHECKS  = 2   # ~20s stable in ACTIVE → NORMAL
+NORMAL_STABLE_CHECKS  = 9   # ~90s stable in NORMAL → QUIET
+UNSTABLE_ESCALATE     = 2   # consecutive unstable periods before forcing ACTIVE
+RSSI_CHANGE_THRESH    = 6   # dB change that counts as a topology change
+
+# Broadcast payloads that relay nodes must forward even though they start with
+# a CONTROL_PREFIXES token.  Actuator commands (SERVO:, FWD:, etc.) are NOT here.
+_RELAY_ALLOWED_BROADCAST = (
+    "WELCOME:", "TOPO:", "MODE:", "SF:", "T:", "O:", "RERR:", "CMD:ROUTING:",
+)
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # PROTOCOL PACKETS (from software/protocol/packets.py)
@@ -516,6 +531,7 @@ class MeshNetwork:
         self._mode = MODE_BOOT
         self._boot_start = now
         self._stable_periods = 0
+        self._unstable_periods = 0
         self._neighbor_snapshot = {}
         self._last_mode_check = now
         self._topo_seq = 0
@@ -712,7 +728,9 @@ class MeshNetwork:
         """Broadcast T payload so all nodes (including controller) see the topology."""
         if not _cfg['report_topo']: return False
         self._topo_seq = (self._topo_seq + 1) & 0xFF
-        neighbors = self.neighbors.snapshot()
+        # Only include directly-heard neighbors (real RSSI from radio, not -999 placeholders)
+        neighbors = {nid: val for nid, val in self.neighbors.snapshot().items()
+                     if (val[0] if isinstance(val, tuple) else val) > -999}
         payload = self.codec.encode_topology(self.node_id, self._topo_seq, neighbors)
         # Topology is already staggered by the scheduler. Do not run it through
         # CAD/LBT because false busy readings can suppress every report silently.
@@ -747,12 +765,16 @@ class MeshNetwork:
         old = self._mode_name()
         self._mode = mode
         self._stable_periods = 0
+        # _unstable_periods intentionally NOT reset — persists through elevations
+        # so that two consecutive instability checks still escalate to ACTIVE.
         h, r, t = MODE_INTERVALS[mode]
         now = time.monotonic()
         self._last_hello = now - h
         self._last_route = now - r + ROUTE_TX_OFFSET_S
         self._last_topo  = now - t + TOPO_TX_OFFSET_S
+        self.routes.rssi_margin_db = _MODE_RSSI_MARGIN.get(mode, ROUTE_RSSI_MARGIN_DB)
         log_event("MODE", "{0}→{1}".format(old, self._mode_name()))
+        self.notify("MESH_MODE:{0}".format(mode))
 
     def _topo_interval(self):
         _, _, t_int = MODE_INTERVALS[self._mode]
@@ -809,31 +831,39 @@ class MeshNetwork:
     def _check_mode_transition(self, now):
         if self._mode == MODE_BOOT:
             if now - self._boot_start >= BOOT_DURATION:
-                self._set_mode(MODE_NORMAL)
+                self._set_mode(MODE_ACTIVE)
             return
 
-        # Isolated node — stay in ACTIVE mode for fast reconnection.
-        # Check _last_neighbor_seen age, not dict emptiness (neighbors linger for 120s until expire()).
-        # Locked-SF mode uses shorter timeout (30s) since there's no SF mismatch risk.
+        # Isolated — stay in ACTIVE for fast reconnection.
         isolation_s = 30.0 if _cfg['sf_mode'] != "auto" else NEIGHBOR_EXPIRE_S
         if now - self._last_neighbor_seen > isolation_s:
             if self._mode != MODE_ACTIVE:
+                self._unstable_periods = 0
                 self._set_mode(MODE_ACTIVE)
             return
 
         cur = self.neighbors.snapshot()
-        if self.neighbors.changed_since(self._neighbor_snapshot, RSSI_CHANGE_THRESH):
-            self._stable_periods = 0
-            if self._mode != MODE_ACTIVE:
-                self._set_mode(MODE_ACTIVE)
-        else:
-            self._stable_periods += 1
-
+        changed = self.neighbors.changed_since(self._neighbor_snapshot, RSSI_CHANGE_THRESH)
         self._neighbor_snapshot = cur
 
-        if self._mode == MODE_ACTIVE and self._stable_periods >= STABLE_CHECKS:
+        if changed:
+            self._stable_periods = 0
+            self._unstable_periods += 1
+            if self._unstable_periods >= UNSTABLE_ESCALATE:
+                # Persistent instability — jump straight to ACTIVE.
+                self._unstable_periods = 0
+                self._set_mode(MODE_ACTIVE)
+            elif self._mode > MODE_ACTIVE:
+                # First sign of instability — elevate one level toward ACTIVE.
+                self._set_mode(self._mode - 1)
+        else:
+            self._unstable_periods = 0
+            self._stable_periods += 1
+
+        # Downgrade when stable long enough.
+        if self._mode == MODE_ACTIVE and self._stable_periods >= ACTIVE_STABLE_CHECKS:
             self._set_mode(MODE_NORMAL)
-        elif self._mode == MODE_NORMAL and self._stable_periods >= STABLE_CHECKS:
+        elif self._mode == MODE_NORMAL and self._stable_periods >= NORMAL_STABLE_CHECKS:
             self._set_mode(MODE_QUIET)
 
     # ── periodic tick ───────────────────────────────────────────────────────
@@ -945,7 +975,9 @@ class MeshNetwork:
                 self._set_mode(MODE_ACTIVE)
             self.send_data(pkt.src, "WELCOME:{0}".format(self.role), allow_dtn=False)
             print("TX WELCOME to N{0}".format(pkt.src))
-            # Orient the new node about our known network
+            # Tell the new node the current routing mode.
+            self.send_data(pkt.src, "CMD:ROUTING:{0}".format(self._routing_mode), allow_dtn=False)
+            # Orient the new node about our known network.
             self.send_orientation(pkt.src)
             # Report topology shortly after WELCOME/O instead of in the same burst.
             self._schedule_topology_report(now, delay_s=TOPO_TX_OFFSET_S + random.uniform(0.0, 1.0))
@@ -999,7 +1031,10 @@ class MeshNetwork:
             payload_str = str(pkt.payload)
             if payload_str.startswith("WELCOME:"):
                 role = payload_str[8:]
-                self.neighbors.update(pkt.src, role=role, now_s=time.monotonic())
+                # Only update neighbor table if already a direct neighbor (has real RSSI).
+                # WELCOME arrives via routed unicast — its RSSI is the last-hop link, not src.
+                if self.neighbors.has(pkt.src):
+                    self.neighbors.update(pkt.src, role=role, now_s=time.monotonic())
                 self.notify("MESH_NB:{0}|{1}|{2:.1f}|{3}".format(pkt.src, rssi, snr, role))
                 print("RX WELCOME from N{0} role={1}".format(pkt.src, role))
             elif payload_str.startswith("TOPO:"):
@@ -1076,14 +1111,15 @@ class MeshNetwork:
                     print("RX RERR from N{0} broken dst=N{1}".format(pkt.src, broken_dst))
                 except ValueError:
                     print("RERR: bad payload")
-            # Drop broadcast control payloads on non-endpoint nodes (avoid
-            # actuation commands flooding the network). Endpoint nodes still
-            # process them so SERVO/PING/CAPS? work over broadcast.
+            # Drop broadcast actuator commands on non-endpoint nodes.
+            # Protocol commands (MODE:, CMD:ROUTING:, T:, O:, etc.) are exempt
+            # so they can be relayed further into the mesh.
             if pkt.dst == 0 and _is_control_payload(pkt.payload):
-                if self.endpoint is None:
-                    self.notify("MESH_DROP:BROADCAST_CONTROL:{0}:{1}".format(pkt.src, pkt.mid))
-                    return
-                # Endpoint present — deliver control payload to it below
+                if not str(pkt.payload).startswith(_RELAY_ALLOWED_BROADCAST):
+                    if self.endpoint is None:
+                        self.notify("MESH_DROP:BROADCAST_CONTROL:{0}:{1}".format(pkt.src, pkt.mid))
+                        return
+                # Endpoint present, or protocol command — deliver below
             self.notify("MESH_RX:{0}|{1}|{2}|{3}|{4}|{5:.1f}|{6}".format(
                 pkt.src, pkt.dst, pkt.mid, pkt.ttl, rssi, snr, pkt.payload))
             if self.endpoint is not None: self.endpoint.on_data(pkt, self)
