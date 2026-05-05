@@ -76,7 +76,7 @@ Node roles: **C** (controller, BLE gateway), **R** (relay, forward-only), **E** 
 
 ### Stale / Gone Nodes
 - Topology handlers only created new nodes — never updated `lastSeen` on existing ones. Nodes visible only through topology reports went grey after 30s.
-- **Fix**: Topology handlers update `lastSeen` on ALL referenced nodes. Active links render solid, stale links render dashed after 12s, and links are removed after 30s. Nodes with no active links are grey/faded; gone nodes (>30s unseen) are removed from SVG, force simulation, and destination dropdown.
+- **Fix**: Topology handlers separate "mentioned in topology" from "live presence". Active links render solid. When an authoritative topology snapshot omits a previously known edge, that edge immediately becomes dashed and fades out over 30s while still holding layout position. Nodes with no live links turn grey; after all visible links expire they are parked outside the rings and fade out until removal at 2.5 minutes.
 
 ### Dashboard
 - Replaced CSS `resize` property with proper drag handles for sidebar and log panel (saves to localStorage).
@@ -143,11 +143,12 @@ Do NOT re-enable adaptive SF until base SF7 connectivity is validated on hardwar
 - Flashing writes only the deployed flat files: `sx1262.py`, `mesh_core.py`, and `code.py`.
 - nRF52840 supports roles `C` and `E`; ESP32-S3 supports roles `C`, `R`, and `E`. Both board types run the same role classes after board-specific hardware setup.
 - Graph layout is intentionally damped: normal RSSI/topology refreshes update labels without reheating the force simulation. Dragging a non-controller node pins it where placed; double-click releases the manual pin. The controller remains fixed in the center.
-- The graph uses one link visual model: solid = actively connected, dashed = recently stale/disconnected, removed after 30s.
+- The graph uses one link visual model: solid = actively connected, dashed = missed/stale/disconnected. Dashed links fade for 30s while still holding topology layout; after they disappear, disconnected nodes park outside the rings, greyed/fading, and expire after 2.5 minutes.
 - Link labels use a consistent midpoint position: dBm above the line midpoint, SNR below it.
-- Nodes with no active links are grey/faded; nodes are removed after 30s unseen.
+- Nodes with no live solid links are grey. Nodes are removed after 2.5 minutes disconnected.
 - Serial-connected: node ID auto-detected from `Node X role=Y` or `TX_H NX|Y|` lines.
 - BLE-connected: uses nRF52840 as gateway. Group ID selects BLE UUID and frequency (900 + group_id - 1 MHz).
+- Rover control simulation uses a world-coordinate grid centered at `(0,0)`, with `+X` east and `+Y` north. Compass bearings are `0=N`, `90=E`, `180=S`, `270=W`; waypoint clicks/drags are translated through this same world grid before deriving bearing/distance. The target dropdown intentionally lists endpoint nodes (`role=E`) only, while simulation-only operation remains available with no selected endpoint. Canvas waypoint handles are draggable with native pointer events; rover movement/heading uses requestAnimationFrame easing.
 
 ## Verification Checklist
 
@@ -155,6 +156,6 @@ Do NOT re-enable adaptive SF until base SF7 connectivity is validated on hardwar
 - [ ] SNR labels visible on ALL links (direct + inter-node) in D3 graph
 - [ ] Send message to specific node — verify delivery via serial log
 - [ ] Form a 3+ node chain, verify multi-hop routes appear with correct hop counts
-- [ ] Move a node out of range, verify links turn dashed after ~12s, node greys when disconnected, and both disappear after ~30s unseen
+- [ ] Move a node out of range, verify links turn dashed immediately on the first missing topology snapshot or after ~12s stale age, fade/disappear by 30s, node parks outside the rings, and node fades out by 2.5m
 - [ ] Bring node back in range, verify it reconnects and re-enters graph within ~10s
 - [ ] Manual SF=7 selected — verify no SF broadcasts and no `SCAN: CAD sweep SF7→12` / `RECONNECT: re-scanning SF7→12` lines in serial log
