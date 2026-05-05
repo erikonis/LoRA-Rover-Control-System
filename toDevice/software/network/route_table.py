@@ -1,10 +1,25 @@
 # SPDX-License-Identifier: MIT
 
+# dB advantage that compensates for 1 additional hop in the composite route metric.
+# A 3-hop route at -50 dBm scores better than a 2-hop route at -115 dBm.
+ROUTE_RSSI_PER_HOP = 15
+
+
+def _route_score(hops, rssi):
+    """Composite route metric. Lower = better.
+    ROUTE_RSSI_PER_HOP dB of link quality offsets 1 extra hop.
+    """
+    if rssi is None or int(rssi) <= -999:
+        return int(hops) * ROUTE_RSSI_PER_HOP + 100
+    rssi_clamped = max(-130, min(-30, int(rssi)))
+    return int(hops) * ROUTE_RSSI_PER_HOP - rssi_clamped
+
 
 class RouteTable:
-    """Distance-vector route table with simple hysteresis.
+    """Distance-vector route table with composite hop+RSSI metric and hysteresis.
 
-    Lower hop count wins. Equal hops require a meaningful RSSI improvement.
+    Composite score = hops * ROUTE_RSSI_PER_HOP - link_rssi.
+    Lower score wins. rssi_margin_db is the minimum score improvement to switch.
     """
 
     def __init__(self, expire_s=90.0, switch_margin=0, rssi_margin_db=4):
@@ -23,10 +38,12 @@ class RouteTable:
         improved = False
         if current is None:
             improved = True
-        elif total_hops < current["hops"] - self.switch_margin:
-            improved = True
-        elif total_hops == current["hops"] and rssi >= current["link_rssi"] + self.rssi_margin_db:
-            improved = True
+        else:
+            new_score = _route_score(total_hops, rssi)
+            cur_score = _route_score(current["hops"], current["link_rssi"])
+            # rssi_margin_db reused as score hysteresis: new route must beat current by this much.
+            if new_score + self.rssi_margin_db < cur_score:
+                improved = True
 
         if improved:
             self._items[dest] = {
