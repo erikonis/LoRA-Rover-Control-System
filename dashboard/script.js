@@ -254,6 +254,7 @@ function handleControlData(e) {
     if (msg.startsWith("MESH_NODE_REMOVE:")) { handleMeshNodeRemove(parseInt(msg.substring(17))); return; }
     if (msg.startsWith("MESH_SF:"))           { updateSfDisplay(parseInt(msg.substring(8))); return; }
     if (msg.startsWith("MESH_ROUTING_MODE:")) { updateRoutingModeButtons(parseInt(msg.substring(18))); return; }
+    if (msg.startsWith("MESH_MODE:"))         { updateMeshMode(parseInt(msg.substring(10))); return; }
 
     log("rx: " + msg);
 }
@@ -469,10 +470,19 @@ let _meshLayoutSignature = '';
 let _meshLastSize = { w: 0, h: 0 };
 
 // SF → link color (green=best, red=worst)
-const STALE_TIMEOUT_MS = 12000;  // node considered stale after 12s no contact
-const LINK_FADE_START_MS = 12000; // ordinary stale links turn dashed after 12s
-const LINK_FADE_END_MS   = 30000; // dashed links fade out and disappear after 30s
-const NODE_FADE_END_MS   = 150000; // disconnected nodes fade out after 2.5m
+// Stale/fade timing — updated dynamically from MESH_MODE: notification.
+// topo_max_s per mode: ACTIVE=10s, NORMAL=30s, QUIET=90s
+// grey = 1.5 × topo_max_s, gone = 3 × topo_max_s, node = 5 × topo_max_s
+const _MESH_MODE_STALE = {
+    1: { grey: 15000,  gone: 30000,  node: 60000   },  // ACTIVE  (topo=10s)
+    2: { grey: 45000,  gone: 90000,  node: 180000  },  // NORMAL  (topo=30s)
+    3: { grey: 135000, gone: 270000, node: 540000  },  // QUIET   (topo=90s)
+};
+let _meshMode = 1;  // default: ACTIVE until first MESH_MODE: arrives
+let STALE_TIMEOUT_MS   = _MESH_MODE_STALE[_meshMode].grey;
+let LINK_FADE_START_MS = _MESH_MODE_STALE[_meshMode].grey;
+let LINK_FADE_END_MS   = _MESH_MODE_STALE[_meshMode].gone;
+let NODE_FADE_END_MS   = _MESH_MODE_STALE[_meshMode].node;
 
 // Combined link quality — lower score = worse link. Uses both RSSI and SNR.
 // RSSI: 0 (≤-120) to 90 (>-30). SNR: 0 (≤-15) to 35 (>20).
@@ -1397,6 +1407,19 @@ function updateRoutingModeButtons(mode) {
     if (!b1 || !b2) return;
     b1.classList.toggle('active-mode', mode === 1 || mode === '1');
     b2.classList.toggle('active-mode', mode === 2 || mode === '2');
+}
+
+function updateMeshMode(mode) {
+    mode = parseInt(mode);
+    if (!_MESH_MODE_STALE[mode]) return;
+    _meshMode = mode;
+    const t = _MESH_MODE_STALE[mode];
+    STALE_TIMEOUT_MS   = t.grey;
+    LINK_FADE_START_MS = t.grey;
+    LINK_FADE_END_MS   = t.gone;
+    NODE_FADE_END_MS   = t.node;
+    const names = {1:'ACTIVE', 2:'NORMAL', 3:'QUIET'};
+    addMeshLog(`beacon_mode: ${names[mode] || mode} (grey@${t.grey/1000}s gone@${t.gone/1000}s)`, 'rt');
 }
 
 // ── SF control ──────────────────────────────────────────────────────────────
