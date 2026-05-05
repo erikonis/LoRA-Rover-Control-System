@@ -1028,6 +1028,11 @@ class MeshNetwork:
         print("RX D N{0}{1}N{2} mid={3} ttl={4} rssi={5} snr={6:.1f} '{7}'".format(
             pkt.src, nh_str, pkt.dst, pkt.mid, pkt.ttl, rssi, snr, pkt.payload))
         if pkt.dst == 0 or pkt.dst == self.node_id:
+            # Directly-received unicast: ensure the sender is a neighbour so
+            # the endpoint can reply without a pre-existing route table entry.
+            if pkt.dst == self.node_id and pkt.ttl == TTL_DEFAULT:
+                if not self.neighbors.has(pkt.src):
+                    self.neighbors.update(pkt.src, rssi=rssi, snr=snr, now_s=time.monotonic())
             payload_str = str(pkt.payload)
             if payload_str.startswith("WELCOME:"):
                 role = payload_str[8:]
@@ -1371,6 +1376,7 @@ class GadgetEndpoint(BaseEndpoint):
         self.debug_enabled = False
         self.debug_target = int(ENDPOINT_DEBUG_TARGET_NODE)
         self._last_debug_s = time.monotonic()
+        self._debug_seq = 0
         self._recent_ctrl = {}
         self._pending_ctrl = {}
 
@@ -1399,8 +1405,8 @@ class GadgetEndpoint(BaseEndpoint):
         now = time.monotonic()
         if now - self._last_debug_s < ENDPOINT_DEBUG_INTERVAL_S: return
         self._last_debug_s = now
-        self._debug_seq = getattr(self, '_debug_seq', 0) + 1
-        mesh.send_data(self.debug_target, "P{0}".format(self._debug_seq), allow_dtn=False)
+        self._debug_seq = self._debug_seq + 1
+        mesh.send_data(self.debug_target, "DEBUG:PING:{0}".format(self._debug_seq), allow_dtn=False)
 
     def on_local_command(self, command, mesh):
         text = str(command).strip()
@@ -1409,9 +1415,14 @@ class GadgetEndpoint(BaseEndpoint):
             self._handle_servo_local(mesh, text)
             return True
         if text.startswith("DEBUG"):
-            if ":" in text: text = "ENDPOINT:" + text
-            else: text = text.replace("DEBUG ", "ENDPOINT:DEBUG:", 1)
-            if text == "DEBUG": text = "ENDPOINT:DEBUG:ON"
+            if ":" in text:
+                text = "ENDPOINT:" + text
+            else:
+                rest = text[5:].strip()
+                if rest:
+                    text = "ENDPOINT:DEBUG:" + rest.replace(" ", ":")
+                else:
+                    text = "ENDPOINT:DEBUG:ON"
             self._handle_debug_command(text, mesh.node_id, mesh)
             return True
         if text.startswith("SIM:ACK:"):
@@ -1451,7 +1462,7 @@ class GadgetEndpoint(BaseEndpoint):
         self._expire_recent_ctrl()
         seen = self._recent_ctrl.get(ctrl_id)
         if seen == inner:
-            mesh.send_data(packet.src, "ACK:CTRL:{0}".format(payload), allow_dtn=False)
+            mesh.send_data(0, "ACK:CTRL:{0}".format(payload), allow_dtn=False)
             return
         pending = self._pending_ctrl.get(ctrl_id)
         if pending and pending.get("cmd") == inner:
@@ -1485,9 +1496,9 @@ class GadgetEndpoint(BaseEndpoint):
         cmd = pending["cmd"]
         if ok:
             self._recent_ctrl[ctrl_id] = cmd
-            mesh.send_data(pending["src"], "ACK:CTRL:{0}".format(wrapped), allow_dtn=False)
+            mesh.send_data(0, "ACK:CTRL:{0}".format(wrapped), allow_dtn=False)
         else:
-            mesh.send_data(pending["src"], "ERROR:CTRL:{0}".format(wrapped), allow_dtn=False)
+            mesh.send_data(0, "ERROR:CTRL:{0}".format(wrapped), allow_dtn=False)
 
     def _handle_servo_local(self, mesh, payload):
         servo = self.capabilities.get("servo")
