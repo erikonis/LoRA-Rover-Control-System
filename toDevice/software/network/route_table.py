@@ -5,14 +5,14 @@
 ROUTE_RSSI_PER_HOP = 15
 
 
-def _route_score(hops, rssi):
+def _route_score(hops, rssi, rssi_per_hop=ROUTE_RSSI_PER_HOP):
     """Composite route metric. Lower = better.
-    ROUTE_RSSI_PER_HOP dB of link quality offsets 1 extra hop.
+    rssi_per_hop controls mode: 200=HOP_FIRST, 1=RSSI_FIRST, 15=balanced.
     """
     if rssi is None or int(rssi) <= -999:
-        return int(hops) * ROUTE_RSSI_PER_HOP + 100
+        return int(hops) * int(rssi_per_hop) + 100
     rssi_clamped = max(-130, min(-30, int(rssi)))
-    return int(hops) * ROUTE_RSSI_PER_HOP - rssi_clamped
+    return int(hops) * int(rssi_per_hop) - rssi_clamped
 
 
 class RouteTable:
@@ -22,10 +22,10 @@ class RouteTable:
     Lower score wins. rssi_margin_db is the minimum score improvement to switch.
     """
 
-    def __init__(self, expire_s=90.0, switch_margin=0, rssi_margin_db=4):
+    def __init__(self, expire_s=90.0, rssi_margin_db=4, rssi_per_hop=ROUTE_RSSI_PER_HOP):
         self.expire_s = float(expire_s)
-        self.switch_margin = int(switch_margin)
         self.rssi_margin_db = int(rssi_margin_db)
+        self.rssi_per_hop = int(rssi_per_hop)
         self._items = {}
 
     def update(self, dest, next_hop, advertised_hops, link_rssi=None, now_s=0.0):
@@ -39,9 +39,8 @@ class RouteTable:
         if current is None:
             improved = True
         else:
-            new_score = _route_score(total_hops, rssi)
-            cur_score = _route_score(current["hops"], current["link_rssi"])
-            # rssi_margin_db reused as score hysteresis: new route must beat current by this much.
+            new_score = _route_score(total_hops, rssi, self.rssi_per_hop)
+            cur_score = _route_score(current["hops"], current["link_rssi"], self.rssi_per_hop)
             if new_score + self.rssi_margin_db < cur_score:
                 improved = True
 
