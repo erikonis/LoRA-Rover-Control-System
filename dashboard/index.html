@@ -287,22 +287,16 @@
                 <div class="field">
                     <label>move forward</label>
                     <div style="display:flex;gap:4px;">
-                        <input type="number" id="fwdAmount" value="500" min="1" style="flex:1;">
-                        <select id="fwdUnit" style="width:60px;font-size:11px;">
-                            <option value="time">ms</option>
-                            <option value="dist">px</option>
-                        </select>
+                        <input type="number" id="fwdAmount" value="180" min="1" style="flex:1;">
+                        <span class="control-unit-chip">px</span>
                         <button type="button" class="btn-primary small rover-send" onclick="sendFwd()" style="background:var(--ok)">go</button>
                     </div>
                 </div>
                 <div class="field">
                     <label>move backward</label>
                     <div style="display:flex;gap:4px;">
-                        <input type="number" id="backAmount" value="300" min="1" style="flex:1;">
-                        <select id="backUnit" style="width:60px;font-size:11px;">
-                            <option value="time">ms</option>
-                            <option value="dist">px</option>
-                        </select>
+                        <input type="number" id="backAmount" value="120" min="1" style="flex:1;">
+                        <span class="control-unit-chip">px</span>
                         <button type="button" class="btn-primary small rover-send" onclick="sendBack()">go</button>
                     </div>
                 </div>
@@ -319,6 +313,7 @@
                         <span>select an endpoint to begin</span>
                     </div>
                 </div>
+                <div class="resize-handle resize-handle-y control-resize-handle" id="controlWaypointResizeHandle"></div>
                 <div class="control-footer-panel" id="waypointPanel">
                     <div class="waypoint-bar">
                         <button type="button" class="btn-secondary small" id="btnToggleWaypoints" onclick="toggleWaypoints()">waypoints ▾</button>
@@ -330,6 +325,7 @@
                     </div>
                     <div id="waypointList" class="waypoint-list"></div>
                 </div>
+                <div class="resize-handle resize-handle-y control-resize-handle" id="controlAckResizeHandle"></div>
                 <div class="control-footer-panel" id="ackPanel">
                     <div class="waypoint-bar">
                         <button type="button" class="btn-secondary small" id="btnToggleAckLog" onclick="toggleAckLog()">control log ▾</button>

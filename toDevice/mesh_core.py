@@ -73,10 +73,10 @@ ROUTE_JITTER_MIN_S = 0.02
 ROUTE_JITTER_MAX_S = 0.12
 
 CONTROL_PREFIXES = ("CMD:", "ENDPOINT:", "SERVO:", "CAPS?", "PING",
-                     "CTRL:",
-                     "F", "B", "L", "R", "S", "+", "-",
-                     "FORWARD", "BACKWARD", "LEFT", "RIGHT", "STOP",
-                     "H:", "V:", "HEADING:", "SPEED:", "FWD:", "BACK:")
+                    "CTRL:", "ROV:",
+                    "F", "B", "L", "R", "S", "+", "-",
+                    "FORWARD", "BACKWARD", "LEFT", "RIGHT", "STOP",
+                    "H:", "V:", "HEADING:", "SPEED:", "FWD:", "BACK:", "MOVE:", "REV:")
 
 ENDPOINT_ACTUATOR        = "pwm_servo"
 ENDPOINT_ENABLE_PWM_SERVO = True

@@ -7,9 +7,10 @@ from software.endpoints.base import BaseEndpoint
 
 CONTROL_PREFIXES = (
     "CTRL:",
+    "ROV:",
     "F", "B", "L", "R", "S", "+", "-",
     "FORWARD", "BACKWARD", "LEFT", "RIGHT", "STOP",
-    "H:", "V:", "HEADING:", "SPEED:", "FWD:", "BACK:",
+    "H:", "V:", "HEADING:", "SPEED:", "FWD:", "BACK:", "MOVE:", "REV:",
 )
 
 
