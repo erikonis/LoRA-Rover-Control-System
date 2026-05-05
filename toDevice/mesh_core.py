@@ -1373,6 +1373,7 @@ class GadgetEndpoint(BaseEndpoint):
             return
         pending = self._pending_ctrl.pop(ctrl_id, None)
         if not pending:
+            print("SIM:ACK dropout ctrl_id={} (no pending entry)".format(ctrl_id))
             return
         wrapped = pending["wrapped"]
         cmd = pending["cmd"]
