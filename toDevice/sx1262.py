@@ -36,8 +36,11 @@ _SET_MOD_PARAMS       = 0x8B
 _SET_PKT_PARAMS       = 0x8C
 _SET_CAD_PARAMS       = 0x88
 _SET_BUF_BASE_ADDR    = 0x8F
+_WRITE_REGISTER       = 0x0D
+_READ_REGISTER        = 0x1D
 _WRITE_BUF            = 0x0E
 _READ_BUF             = 0x1E
+_REG_OCP              = 0x08E7  # Over-Current Protection limit register (datasheet §13.1.14)
 _GET_RX_BUF_STATUS    = 0x13
 _GET_PKT_STATUS       = 0x14
 _GET_RSSI_INST        = 0x15
@@ -86,7 +89,7 @@ class SX1262:
                    the driver toggles it True=TX / False=RX automatically.
     """
 
-    def __init__(self, spi, sck, mosi, miso, nss, dio1, rst, busy, rf_sw=None):
+    def __init__(self, spi, sck, mosi, miso, nss, dio1, rst, busy, rf_sw=None, rf_sw_tx_high=True):
         import digitalio
 
         # Accept raw microcontroller pins OR already-wrapped DigitalInOut objects.
@@ -120,11 +123,13 @@ class SX1262:
             self._rf_sw = rf_sw
         else:
             self._rf_sw = _out(rf_sw)
+        self._rf_sw_tx_high = bool(rf_sw_tx_high)
 
         self._sf        = 7
         self._bw        = 125.0
         self._cr        = 5
         self._freq      = 912.0
+        self._power     = 22
         self._last_rssi = 0
         self._last_snr  = 0.0
         self._rx_active = False
@@ -166,6 +171,10 @@ class SX1262:
     def _cmd(self, opcode, *args):
         """Send opcode + args; returns full response bytearray."""
         return self._xfer(bytearray([opcode] + list(args)))
+
+    def _write_reg(self, addr, val):
+        """Write one byte to a SX1262 memory-mapped register."""
+        self._xfer(bytearray([_WRITE_REGISTER, (addr >> 8) & 0xFF, addr & 0xFF, val & 0xFF]))
 
     def _cmd_r(self, opcode, n_dummy, n_result):
         """Send opcode + n_dummy NOP bytes, return n_result result bytes."""
@@ -211,11 +220,11 @@ class SX1262:
 
     def _tx_mode(self):
         if self._rf_sw:
-            self._rf_sw.value = True
+            self._rf_sw.value = self._rf_sw_tx_high
 
     def _rx_mode(self):
         if self._rf_sw:
-            self._rf_sw.value = False
+            self._rf_sw.value = not self._rf_sw_tx_high
 
     # == Initialisation ========================================================
 
@@ -223,6 +232,7 @@ class SX1262:
               tcxoVoltage=1.8, useRegulatorLDO=False, debug=False):
         """Configure radio. Call once at startup; call again to change SF/freq."""
         self._sf = sf; self._bw = bw; self._freq = freq; self._cr = cr
+        self._power = max(-17, min(22, int(power)))
         self._tcxo_voltage = tcxoVoltage
         self._use_ldo = useRegulatorLDO
 
@@ -261,11 +271,10 @@ class SX1262:
                   (frf >> 24) & 0xFF, (frf >> 16) & 0xFF,
                   (frf >>  8) & 0xFF,  frf        & 0xFF)
 
-        # PA config — SX1262 high-power path, 22 dBm
-        self._cmd(_SET_PA_CONFIG, 0x04, 0x07, 0x00, 0x01)
-
-        pw = max(-17, min(22, int(power)))
-        self._cmd(_SET_TX_PARAMS, pw & 0xFF, 0x04)  # ramp 200 us
+        # PA config — scale duty-cycle and hpMax to the requested power level.
+        # Values from SX1262 datasheet Table 13-21 (HP PA path).
+        self._apply_pa(self._power)
+        self._cmd(_SET_TX_PARAMS, self._power & 0xFF, 0x04)  # ramp 200 us
 
         self._apply_mod()
 
@@ -276,6 +285,26 @@ class SX1262:
         self._cmd(_SET_BUF_BASE_ADDR, 0x00, 0x00)
 
         self._rx_active = False
+
+    def _apply_pa(self, dbm):
+        # SX1262 datasheet Table 13-21: HP PA path duty-cycle and hpMax per level.
+        if dbm >= 22:
+            pa_dc, hp_max, ocp = 0x04, 0x07, 0x38  # 140 mA
+        elif dbm >= 20:
+            pa_dc, hp_max, ocp = 0x03, 0x05, 0x2C  # 112 mA
+        elif dbm >= 17:
+            pa_dc, hp_max, ocp = 0x02, 0x03, 0x26  # 96 mA
+        else:
+            pa_dc, hp_max, ocp = 0x02, 0x02, 0x18  # 60 mA (default)
+        self._cmd(_SET_PA_CONFIG, pa_dc, hp_max, 0x00, 0x01)
+        # OCP must be set AFTER SetPaConfig; default 0x18 (60 mA) is too low for HP PA.
+        self._write_reg(_REG_OCP, ocp)
+
+    def set_tx_power(self, dbm):
+        """Change TX power without a full radio reset. Range: -17..22 dBm."""
+        self._power = max(-17, min(22, int(dbm)))
+        self._apply_pa(self._power)
+        self._cmd(_SET_TX_PARAMS, self._power & 0xFF, 0x04)
 
     def _apply_mod(self):
         bw_r   = _BW_REG.get(self._bw, 0x04)
@@ -345,6 +374,7 @@ class SX1262:
             self._wait_busy(500)
             # Re-initialise with saved parameters
             self.begin(freq=self._freq, bw=self._bw, sf=self._sf, cr=self._cr,
+                       power=self._power,
                        tcxoVoltage=getattr(self, '_tcxo_voltage', 1.8),
                        useRegulatorLDO=getattr(self, '_use_ldo', False))
         except Exception:
