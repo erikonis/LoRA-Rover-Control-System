@@ -14,7 +14,7 @@ try:
         BleGateway, MeshNetwork, RadioAdapter,
         GROUP_ID, NODE_ID, BOARD_PROFILE, ROLE, ALLOW_EXTERNAL_COMMANDS,
         FREQ_BASE_MHZ, FREQ_STEP_MHZ,
-        LORA_BW_KHZ, LORA_SF, LORA_CR, LORA_TX_POWER,
+        LORA_BW_KHZ, LORA_SF, LORA_CR, LORA_TX_POWER, LORA_RF_SW_TX_HIGH,
         CONTROL_PREFIXES,
     )
     print("imports ok")
@@ -33,6 +33,7 @@ def build_hardware():
     hw.setup_leds()
     hw.setup_lora(bw=LORA_BW_KHZ, sf=LORA_SF, cr=LORA_CR,
                   power=LORA_TX_POWER,
+                  rf_sw_tx_high=LORA_RF_SW_TX_HIGH,
                   tcxoVoltage=0 if BOARD_PROFILE == "nrf52840_sx1262" else 1.8,
                   debug=(BOARD_PROFILE == "nrf52840_sx1262"))
     return hw
@@ -87,6 +88,12 @@ def handle_command(command, mesh):
         mesh.set_sf(command[3:]); return
     if command.startswith("MODE:"):
         mesh.send_data(0, command); return
+    if command.startswith("ROUTING:"):
+        try:
+            mesh.set_routing_mode(int(command[8:]))
+            mesh.send_data(0, "CMD:" + command)  # propagate to all relay/endpoint nodes
+        except ValueError: pass
+        return
     if command.startswith("TO:"):
         parts = command[3:].split(":", 1)
         if len(parts) == 2:

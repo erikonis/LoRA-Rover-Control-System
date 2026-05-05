@@ -172,6 +172,7 @@ input:focus {
 .btn-secondary:active { background: var(--border-sub); }
 .btn-secondary:disabled { opacity: 0.4; cursor: not-allowed; }
 .btn-secondary.small  { flex: 0 0 auto; padding: 6px 12px; font-size: 12px; }
+.btn-secondary.active-mode { background: var(--accent); color: #fff; border-color: var(--accent); }
 
 .btn-danger {
     flex: 1; padding: 8px 16px;

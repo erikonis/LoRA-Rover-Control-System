@@ -26,6 +26,9 @@ LORA_BW_KHZ     = 125.0
 LORA_SF         = 7
 LORA_CR         = 5
 LORA_TX_POWER   = 22
+# RF switch: True = GPIO high enables TX path, False = GPIO low enables TX path.
+# Wio-SX1262 on ESP32-S3: True. If RSSI is ~-110 dBm at 10 cm, flip to False.
+LORA_RF_SW_TX_HIGH = False
 
 # ── Adaptive SF thresholds ───────────────────────────────────────────────────
 # Based on Semtech SX1262 demodulation floors at 125 kHz BW + 3 dB margin.
@@ -67,6 +70,12 @@ DTN_QUEUE_MAX = 16
 ROUTE_SWITCH_MARGIN  = 0
 ROUTE_RSSI_MARGIN_DB = 4
 ROUTE_RSSI_PER_HOP   = 15  # dB advantage that offsets 1 additional hop in composite metric
+
+# Routing mode: 1 = HOP_FIRST (fewer hops wins), 2 = RSSI_FIRST (best link quality wins)
+# Mode 1: rssi_per_hop=200 (hop difference >> RSSI range, hops always dominate)
+# Mode 2: rssi_per_hop=1  (RSSI dominates, 1 extra hop costs only 1 dB in score)
+ROUTING_MODE         = 1
+_ROUTING_RSSI_PER_HOP = {1: 200, 2: 1}
 
 RELAY_JITTER_MIN_S = 0.05
 RELAY_JITTER_MAX_S = 0.20
@@ -320,10 +329,10 @@ class NeighborTable:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 class RouteTable:
-    def __init__(self, expire_s=90.0, switch_margin=0, rssi_margin_db=4):
+    def __init__(self, expire_s=90.0, rssi_margin_db=4, rssi_per_hop=ROUTE_RSSI_PER_HOP):
         self.expire_s = float(expire_s)
-        self.switch_margin = int(switch_margin)
         self.rssi_margin_db = int(rssi_margin_db)
+        self.rssi_per_hop = int(rssi_per_hop)
         self._items = {}
 
     def update(self, dest, next_hop, advertised_hops, link_rssi=None, now_s=0.0):
@@ -335,10 +344,8 @@ class RouteTable:
         if cur is None:
             improved = True
         else:
-            new_score = _route_score(total_hops, rssi)
-            cur_score = _route_score(cur["hops"], cur["link_rssi"])
-            # New route wins if its composite score is meaningfully better.
-            # rssi_margin_db is reused as the score hysteresis threshold.
+            new_score = _route_score(total_hops, rssi, self.rssi_per_hop)
+            cur_score = _route_score(cur["hops"], cur["link_rssi"], self.rssi_per_hop)
             if new_score + self.rssi_margin_db < cur_score:
                 improved = True
         if improved:
@@ -486,9 +493,10 @@ class MeshNetwork:
         self.role = role
         self.codec = PacketCodec()
         self.neighbors = NeighborTable(expire_s=NEIGHBOR_EXPIRE_S)
+        self._routing_mode = int(ROUTING_MODE)
         self.routes = RouteTable(expire_s=ROUTE_EXPIRE_S,
-                                 switch_margin=ROUTE_SWITCH_MARGIN,
-                                 rssi_margin_db=ROUTE_RSSI_MARGIN_DB)
+                                 rssi_margin_db=ROUTE_RSSI_MARGIN_DB,
+                                 rssi_per_hop=_ROUTING_RSSI_PER_HOP.get(self._routing_mode, ROUTE_RSSI_PER_HOP))
         self.dtn = DtnQueue(max_items=DTN_QUEUE_MAX, ttl_s=DTN_TTL_S, retry_s=DTN_RETRY_S)
         self.data_cache  = DedupCache(CACHE_SIZE)
         self.route_cache = DedupCache(CACHE_SIZE)
@@ -761,6 +769,18 @@ class MeshNetwork:
             self._last_topo = requested_due - topo_int
         self._topo_urgent = True
 
+    def set_routing_mode(self, mode):
+        """Switch routing metric. 1=HOP_FIRST, 2=RSSI_FIRST. Takes effect immediately."""
+        mode = int(mode)
+        if mode not in _ROUTING_RSSI_PER_HOP:
+            print("ROUTING: unknown mode {0}".format(mode))
+            return
+        self._routing_mode = mode
+        self.routes.rssi_per_hop = _ROUTING_RSSI_PER_HOP[mode]
+        label = "HOP_FIRST" if mode == 1 else "RSSI_FIRST"
+        print("ROUTING: mode={0} ({1}) rssi_per_hop={2}".format(mode, label, self.routes.rssi_per_hop))
+        self.notify("MESH_ROUTING_MODE:{0}".format(mode))
+
     def set_sf(self, sf_or_auto):
         """Public: apply SF change locally, then broadcast to network.
         FROZEN: only SF7 is accepted while base connectivity is being validated.
@@ -1004,6 +1024,11 @@ class MeshNetwork:
                 elif val == "NORMAL": self._set_mode(MODE_NORMAL)
                 elif val == "ACTIVE": self._set_mode(MODE_ACTIVE)
                 else: print("MODE: bad value ({0})".format(val))
+            elif payload_str.startswith("CMD:ROUTING:"):
+                try:
+                    self.set_routing_mode(int(payload_str[12:]))
+                except ValueError:
+                    print("ROUTING: bad payload")
             elif payload_str.startswith("T:"):
                 try:
                     tp = self.codec._decode_topology(payload_str)
@@ -1104,15 +1129,14 @@ def _relay_probability(rssi):
     if rssi > -90: return 0.85
     return 0.97
 
-def _route_score(hops, rssi):
+def _route_score(hops, rssi, rssi_per_hop=ROUTE_RSSI_PER_HOP):
     """Composite route metric. Lower score = better route.
-    ROUTE_RSSI_PER_HOP dB of RSSI advantage offsets 1 additional hop.
-    Example: 3-hop at -50 dBm scores 95; 2-hop at -110 dBm scores 140 → 3-hop wins.
+    rssi_per_hop controls mode: 200=HOP_FIRST, 1=RSSI_FIRST, 15=balanced.
     """
     if rssi is None or int(rssi) <= -999:
-        return int(hops) * ROUTE_RSSI_PER_HOP + 100  # no RSSI info: penalise
+        return int(hops) * int(rssi_per_hop) + 100
     rssi_clamped = max(-130, min(-30, int(rssi)))
-    return int(hops) * ROUTE_RSSI_PER_HOP - rssi_clamped
+    return int(hops) * int(rssi_per_hop) - rssi_clamped
 
 def _is_control_payload(payload):
     return str(payload).startswith(CONTROL_PREFIXES)
@@ -1546,7 +1570,7 @@ class HardwarePlatform:
     def setup_leds(self): return False
 
     def setup_lora(self, bw=125.0, sf=7, cr=5, useRegulatorLDO=True,
-                   tcxoVoltage=1.8, power=22, debug=False):
+                   tcxoVoltage=1.8, power=22, rf_sw_tx_high=True, debug=False):
         import busio
         import digitalio
         from sx1262 import SX1262
@@ -1563,7 +1587,8 @@ class HardwarePlatform:
                 self._pins[LoraKeys.SCK], self._pins[LoraKeys.MOSI],
                 self._pins[LoraKeys.MISO], self._pins[LoraKeys.NSS],
                 self._pins[LoraKeys.DIO1], self._pins[LoraKeys.RST],
-                self._pins[LoraKeys.BUSY], rf_sw=self.rf_switch)
+                self._pins[LoraKeys.BUSY], rf_sw=self.rf_switch,
+                rf_sw_tx_high=rf_sw_tx_high)
         except TypeError:
             self.lora = SX1262(self.spi,
                 self._pins[LoraKeys.SCK], self._pins[LoraKeys.MOSI],

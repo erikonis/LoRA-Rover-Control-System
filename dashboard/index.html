@@ -185,6 +185,13 @@
                 <button type="button" class="btn-secondary small" onclick="setTopoInterval()">set</button>
             </div>
             <div class="mesh-send-row" style="margin-bottom:16px;align-items:center;gap:6px;">
+                <span style="font-size:10px;color:var(--text-dim);">routing:</span>
+                <button type="button" id="routingBtn1" class="btn-secondary small"
+                        onclick="setRoutingMode(1)" title="fewer hops wins">hop</button>
+                <button type="button" id="routingBtn2" class="btn-secondary small active-mode"
+                        onclick="setRoutingMode(2)" title="best link RSSI wins">rssi</button>
+            </div>
+            <div class="mesh-send-row" style="margin-bottom:16px;align-items:center;gap:6px;">
                 <span style="font-size:10px;color:var(--text-dim);">SF:</span>
                 <span id="meshSfDisplay" style="font-weight:700;font-size:12px;">7</span>
                 <select id="sfSelect" onchange="setSfManual(this.value)" style="font-size:11px;width:60px;" disabled>
