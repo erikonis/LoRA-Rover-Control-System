@@ -113,12 +113,12 @@ MODE_QUIET  = 3
 
 MODE_INTERVALS = {
     # (hello_s, route_s, topo_max_s)
-    # topo_max_s = fallback T: report interval (event-driven fires sooner on RSSI change).
-    # Dashboard grey = 1.5 × topo_max_s, gone = 3 × topo_max_s.
-    MODE_BOOT:   (5,  5,  5),   # aggressive: topology visible in <5s
-    MODE_ACTIVE: (5,  10, 10),  # every 10s: links settle quickly
-    MODE_NORMAL: (10, 30, 30),  # every 30s: balanced
-    MODE_QUIET:  (30, 60, 90),  # every 90s: stable network, low air-time
+    # Hello piggyback carries neighbour RSSI — topology updates every hello.
+    # T: packets are a rare fallback for cross-validation. Cooldown = 15 s min gap.
+    MODE_BOOT:   (5,  5,  30),  # hello 5s carries topo; T: fallback 30s
+    MODE_ACTIVE: (5,  10, 60),  # hello 5s carries topo; T: fallback 60s
+    MODE_NORMAL: (10, 30, 120), # hello 10s carries topo; T: fallback 120s
+    MODE_QUIET:  (30, 60, 300), # hello 30s carries topo; T: fallback 300s
 }
 
 # Route metric hysteresis per mode: tighter in ACTIVE to accept better routes fast,
@@ -128,7 +128,8 @@ _MODE_RSSI_MARGIN = {MODE_ACTIVE: 2, MODE_NORMAL: 4, MODE_QUIET: 6}
 MGMT_TX_GAP_S       = 0.75  # minimum gap between periodic H/R/T packets
 ROUTE_TX_OFFSET_S   = 1.0   # stagger route ads after hello
 TOPO_TX_OFFSET_S    = 2.0   # stagger topology after hello/route
-TOPO_CHANGE_RSSI_DB = 4     # RSSI change that triggers an immediate topology report
+TOPO_CHANGE_RSSI_DB = 8     # RSSI change that triggers an immediate topology report
+TOPO_MIN_GAP_S      = 15    # minimum seconds between consecutive topology reports
 BOOT_DURATION       = 30    # seconds in BOOT before transitioning to ACTIVE
 # Stable-period thresholds (each period = _last_mode_check interval ≈ 10s)
 ACTIVE_STABLE_CHECKS  = 2   # ~20s stable in ACTIVE → NORMAL
@@ -150,10 +151,11 @@ class PacketDecodeError(ValueError):
     pass
 
 class HelloPacket:
-    __slots__ = ("src", "role", "sf")
-    def __init__(self, src, role="?", sf=7):
+    __slots__ = ("src", "role", "sf", "neighbors")
+    def __init__(self, src, role="?", sf=7, neighbors=None):
         self.src = int(src); self.role = str(role) if role else "?"
         self.sf = int(sf) if sf else LORA_SF
+        self.neighbors = dict(neighbors) if neighbors else {}  # {nid: (rssi, snr)}
 
 class RouteAdPacket:
     __slots__ = ("orig", "fwd", "mid", "hops")
@@ -182,8 +184,21 @@ class OrientationPacket:
         self.routes = dict(routes)  # {dest: hops}
 
 class PacketCodec:
-    def encode_hello(self, src, role="?", sf=7):
-        return "H:{0}:{1}:{2}".format(int(src), role or "?", int(sf)).encode("utf-8")
+    def encode_hello(self, src, role="?", sf=7, neighbors=None):
+        """Encode hello, optionally appending piggyback neighbour RSSI list.
+        Extended format: H:src:role:sf:nid,rssi,snr;nid,rssi,snr;…
+        """
+        base = "H:{0}:{1}:{2}".format(int(src), role or "?", int(sf))
+        if neighbors:
+            parts = []
+            for nid, val in sorted(neighbors.items()):
+                if isinstance(val, tuple):
+                    r, s = val
+                else:
+                    r, s = int(val), 0.0
+                parts.append("{0},{1},{2:.0f}".format(int(nid), int(r), s))
+            base += ":" + ";".join(parts)
+        return base.encode("utf-8")
 
     def encode_route_ad(self, orig, fwd, mid, hops):
         return "R:{0}:{1}:{2}:{3}".format(
@@ -263,7 +278,15 @@ class PacketCodec:
         if len(parts) < 1: raise PacketDecodeError("bad HELLO")
         role = parts[1] if len(parts) > 1 else "?"
         sf = int(parts[2]) if len(parts) > 2 else LORA_SF
-        return HelloPacket(int(parts[0]), role=role, sf=sf)
+        neighbors = {}
+        if len(parts) > 3 and parts[3]:
+            for entry in parts[3].split(";"):
+                try:
+                    nid, r, s = entry.split(",")
+                    neighbors[int(nid)] = (int(r), float(s))
+                except (ValueError, TypeError):
+                    pass
+        return HelloPacket(int(parts[0]), role=role, sf=sf, neighbors=neighbors)
 
     def _decode_route_ad(self, text):
         parts = text[2:].split(":")
@@ -659,7 +682,10 @@ class MeshNetwork:
     def send_hello(self, role=None):
         r = role or "?"
         sf = getattr(self, '_current_sf', LORA_SF)
-        ok = self.radio.send(self.codec.encode_hello(self.node_id, r, sf))
+        # Piggyback neighbour RSSI list so every hello carries a mini topology report.
+        nb = {nid: val for nid, val in self.neighbors.snapshot().items()
+              if (val[0] if isinstance(val, tuple) else val) > -999}
+        ok = self.radio.send(self.codec.encode_hello(self.node_id, r, sf, neighbors=nb))
         if ok:
             log_event("TX_H", "N{0}|{1}|SF{2}".format(self.node_id, r, sf))
         else:
@@ -682,11 +708,19 @@ class MeshNetwork:
         if nh is not None:
             return nh
         if self.neighbors.has(dst):
+            nb = self.neighbors.get(dst)
+            direct_rssi = nb["rssi"] if nb else -999
+            # Weak direct link (< -80 dBm): try topology tracker for a better relay path.
+            if direct_rssi < -80:
+                nh = self.topo_tracker.next_hop(self.node_id, dst,
+                                                self.neighbors.snapshot().keys())
+                if nh is not None and nh != dst and self.neighbors.has(nh):
+                    print("TOPO_ROUTE dst=N{0} via=N{1} (weak direct rssi={2})".format(
+                        dst, nh, direct_rssi))
+                    return nh
             return dst
         nh = self.topo_tracker.next_hop(self.node_id, dst, self.neighbors.snapshot().keys())
         if nh is not None:
-            # Verify the topology-suggested first hop is actually reachable right now.
-            # Topology tracker can lag behind the route table by up to TOPOLOGY_EXPIRE_S.
             if not self.neighbors.has(nh) and self.routes.next_hop(nh) is None:
                 print("TOPO_ROUTE stale nh=N{0} not reachable, discarding".format(nh))
                 return None
@@ -891,7 +925,8 @@ class MeshNetwork:
             # This eliminates redundant T: packets that carry the same RSSI/SNR every cycle.
             topo_changed = self.neighbors.changed_since(self._last_topo_snapshot, TOPO_CHANGE_RSSI_DB)
             topo_overdue = (now - self._last_topo_sent) >= topo_int
-            if self._topo_urgent or (topo_changed and topo_overdue):
+            topo_cooldown_ok = (now - self._last_topo_sent) >= TOPO_MIN_GAP_S
+            if self._topo_urgent or (topo_changed and topo_overdue and topo_cooldown_ok):
                 self._last_topo = now
                 self._last_mgmt_tx = now
                 self._topo_urgent = False
@@ -906,7 +941,7 @@ class MeshNetwork:
                 self._last_route = now
                 self._last_mgmt_tx = now
                 self.send_route_ad()
-            elif topo_overdue:
+            elif topo_overdue and topo_cooldown_ok:
                 # Max interval fallback — send even if unchanged, then reset timer
                 self._last_topo = now
                 self._last_mgmt_tx = now
@@ -984,6 +1019,31 @@ class MeshNetwork:
         # Adaptive SF check — escalate immediately if needed
         if SF_AUTO_ENABLED and _cfg['sf_mode'] == "auto" and sf_check_up(self.neighbors._items):
             self._apply_sf_change(broadcast=True)
+        # Piggyback topology: hello carries sender's neighbour RSSI list.
+        # Feed into topology tracker — same data as a T: packet, zero extra airtime.
+        if pkt.neighbors:
+            fake_seq = int(now * 10) & 0xFF
+            fake_topo = TopologyPacket(pkt.src, fake_seq, pkt.neighbors)
+            added, _ = self.topo_tracker.feed(fake_topo, now)
+            for nid in added:
+                self.notify("MESH_NODE_ADD:{0}".format(nid))
+            for nid, val in sorted(pkt.neighbors.items()):
+                r, s = val if isinstance(val, tuple) else (int(val), 0.0)
+                print("TOPO_EDGE:N{0}-N{1}|RSSI:{2}|SNR:{3:.1f}".format(
+                    pkt.src, nid, int(r), s))
+            # Notify compact topology update for dashboard
+            edges = self.topo_tracker.edges()
+            if edges:
+                compact = ";".join(
+                    "{0},{1},{2},{3:.0f}".format(a, b, int(r), s)
+                    for a, b, r, s in edges)
+                topo_line = "MESH_TOPO:" + compact
+                if len(topo_line) <= BLE_NOTIFY_MAX_LEN:
+                    self.notify(topo_line)
+                else:
+                    for a, b, r, s in edges:
+                        self.notify("MESH_LINK:{0},{1},{2},{3:.0f}".format(
+                            a, b, int(r), s))
 
     def _on_route(self, pkt):
         if pkt.orig == self.node_id or self.route_cache.seen((pkt.orig, pkt.mid)):
