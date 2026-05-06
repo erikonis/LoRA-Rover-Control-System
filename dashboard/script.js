@@ -1494,6 +1494,12 @@ async function connectSerial() {
         _serialTabSetUI(true);
         log('ESP32 serial connected (TX + RX)');
         appendMonitorLine(document.getElementById('serialRawLog'), 'serial connected', '', 300);
+        // Actively query the controller's identity — firmware responds to "INFO" with MESH_INFO.
+        setTimeout(async () => {
+            if (_serialWriter) {
+                try { await _serialWriter.write('INFO\n'); } catch (_) {}
+            }
+        }, 1200);
     } catch (e) {
         if (e.name !== 'NotFoundError') log('Serial error: ' + e.message);
     }
@@ -1503,8 +1509,8 @@ function normalizeSerialMeshLine(line) {
     return String(line)
         // CircuitPython can emit terminal-title OSC sequences around reload output.
         .replace(/\x1B\][\s\S]*?(?:\x07|\x1B\\)/g, '')
-        // OSC body without leading ESC: ]0;…\ or ]0;… terminated by next structured token.
-        .replace(/\]0;.*?(?:\\|(?=[A-Z]{2,4}[_ ]))/g, '')
+        // OSC body without leading ESC: strip ]0;… through next \ or [ or end of line.
+        .replace(/\]0;[^\n]*?(?:\\|(?=\[)|$)/gm, '')
         .replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, '')
         .replace(/^\[\s*\d+(?:\.\d+)?\]\s*/, '')
         .trim();
