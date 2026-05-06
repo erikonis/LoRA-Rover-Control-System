@@ -471,12 +471,12 @@ let _meshLastSize = { w: 0, h: 0 };
 
 // SF → link color (green=best, red=worst)
 // Stale/fade timing — updated dynamically from MESH_MODE: notification.
-// topo_max_s per mode: ACTIVE=10s, NORMAL=30s, QUIET=90s
-// grey = 1.5 × topo_max_s, gone = 3 × topo_max_s, node = 5 × topo_max_s
+// Topology now piggybacks on hello (see firmware MODE_INTERVALS).
+// Timers based on 3×/6×/10× hello interval per mode.
 const _MESH_MODE_STALE = {
-    1: { grey: 15000,  gone: 30000,  node: 60000   },  // ACTIVE  (topo=10s)
-    2: { grey: 45000,  gone: 90000,  node: 180000  },  // NORMAL  (topo=30s)
-    3: { grey: 135000, gone: 270000, node: 540000  },  // QUIET   (topo=90s)
+    1: { grey: 15000,  gone: 30000,  node: 60000   },  // ACTIVE  hello=5s
+    2: { grey: 30000,  gone: 60000,  node: 120000  },  // NORMAL  hello=10s
+    3: { grey: 90000,  gone: 180000, node: 300000  },  // QUIET   hello=30s
 };
 let _meshMode = 1;  // default: ACTIVE until first MESH_MODE: arrives
 let STALE_TIMEOUT_MS   = _MESH_MODE_STALE[_meshMode].grey;
@@ -1224,6 +1224,10 @@ function handleMeshRx(data) {
         if (nd) {
             nd.rssi = rssi;
             nd.snr = snr;
+            nd.lastSeen = Date.now();
+            nd._disconnectedSince = null;
+            nd.stale = false;
+            nd.gone = false;
         }
     }
 
@@ -1581,6 +1585,9 @@ async function _serialReadLoop(reader) {
                 // RX_H format: "RX_H N1|E|rssi=-79 snr=13" (from log_event)
                 const mH = parsed.match(/RX_H N(\d+)\|(\w)\|rssi=(-?\d+)\s+snr=([-\d.]+)/);
                 if (mH) _serialMeshNeighbor(parseInt(mH[1]), parseInt(mH[3]), parseFloat(mH[4]), mH[2]);
+                // RX T: "RX T from N1 seq=44 nbrs=1" — topology source is alive
+                const mT = parsed.match(/^RX T from N(\d+)/);
+                if (mT) meshMarkDirectNode(parseInt(mT[1]), 0, null, null, 1);
 
                 // RX WELCOME: role learned from welcome (unchanged print)
                 const mW = parsed.match(/RX WELCOME from N(\d+)\s+role=(\w)/);
@@ -1782,6 +1789,10 @@ function _serialMeshData(src, ttl, rssi, snr) {
         if (n) {
             n.rssi = rssi;
             if (snr != null) n.snr = snr;
+            n.lastSeen = Date.now();
+            n._disconnectedSince = null;
+            n.stale = false;
+            n.gone = false;
         }
     }
     meshMsgCount++;
