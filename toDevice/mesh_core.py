@@ -14,7 +14,7 @@ NODE_ID    = 1
 BOARD_PROFILE = "esp32_sx1262"
 ROLE       = "R"
 ALLOW_EXTERNAL_COMMANDS = (ROLE == "C")
-CONTROLLER_ID  = 1            # node ID of the controller/gateway that aggregates topology
+CONTROLLER_ID  = 2            # node ID of the controller/gateway that aggregates topology
 REPORT_TOPOLOGY = True        # patched by flash tool; runtime value in _cfg['report_topo']
 SF_AUTO_ENABLED = False        # FROZEN: future auto-SF code is disabled in this build
 SF_SCAN_TIMEOUT_S = 8.0       # seconds to listen at each SF during boot scan
@@ -75,7 +75,7 @@ ROUTE_RSSI_PER_HOP   = 15  # dB advantage that offsets 1 additional hop in compo
 # Mode 1: rssi_per_hop=200 (hop difference >> RSSI range, hops always dominate)
 # Mode 2: rssi_per_hop=1  (RSSI dominates, 1 extra hop costs only 1 dB in score)
 ROUTING_MODE         = 2  # 1=HOP_FIRST, 2=RSSI_FIRST (default)
-_ROUTING_RSSI_PER_HOP = {1: 200, 2: 1}
+_ROUTING_RSSI_PER_HOP = {1: 200, 2: 20}  # mode 2: need 20dB/hop advantage to prefer extra hop
 
 RELAY_JITTER_MIN_S = 0.05
 RELAY_JITTER_MAX_S = 0.20
@@ -83,7 +83,7 @@ ROUTE_JITTER_MIN_S = 0.02
 ROUTE_JITTER_MAX_S = 0.12
 
 CONTROL_PREFIXES = ("CMD:", "ENDPOINT:", "SERVO:", "CAPS?", "PING",
-                    "CTRL:", "ROV:",
+                    "CTRL:", "ROV:", "SIM:",
                     "F", "B", "L", "R", "S", "+", "-",
                     "FORWARD", "BACKWARD", "LEFT", "RIGHT", "STOP",
                     "H:", "V:", "HEADING:", "SPEED:", "FWD:", "BACK:", "MOVE:", "REV:")
@@ -816,6 +816,8 @@ class MeshNetwork:
 
     def _schedule_topology_report(self, now=None, delay_s=None):
         if now is None: now = time.monotonic()
+        if (now - self._last_topo_sent) < TOPO_MIN_GAP_S:
+            return
         if delay_s is None:
             delay_s = TOPO_TX_OFFSET_S + random.uniform(0.0, 0.75)
         topo_int = self._topo_interval()
@@ -1453,6 +1455,10 @@ class GadgetEndpoint(BaseEndpoint):
             self._handle_servo(packet, mesh, payload)
         elif payload.startswith("ENDPOINT:DEBUG"):
             self._handle_debug_command(payload, packet.src, mesh)
+        elif payload.startswith("SIM:ACK:"):
+            self._handle_sim_ack(payload[8:], mesh, ok=True)
+        elif payload.startswith("SIM:ERR:"):
+            self._handle_sim_ack(payload[8:], mesh, ok=False)
         elif payload.startswith("CTRL:"):
             self._handle_tagged_control(packet, mesh, payload)
         elif self._is_control_payload(payload):
@@ -1522,7 +1528,7 @@ class GadgetEndpoint(BaseEndpoint):
         self._expire_recent_ctrl()
         seen = self._recent_ctrl.get(ctrl_id)
         if seen == inner:
-            mesh.send_data(0, "ACK:CTRL:{0}".format(payload), allow_dtn=False)
+            mesh.send_data(packet.src, "ACK:CTRL:{0}".format(payload), allow_dtn=False)
             return
         pending = self._pending_ctrl.get(ctrl_id)
         if pending and pending.get("cmd") == inner:
@@ -1533,7 +1539,11 @@ class GadgetEndpoint(BaseEndpoint):
             "cmd": inner,
             "seen": time.monotonic(),
         }
-        self._emit_control_command("SIM:CMD:{0}:{1}".format(ctrl_id, inner))
+        sim_cmd = "SIM:CMD:{0}:{1}".format(ctrl_id, inner)
+        print(sim_cmd)
+        # Send SIM:CMD back over mesh so controller forwards it to BLE dashboard.
+        # This is required when the dashboard is connected via BLE (not serial to robot).
+        mesh.send_data(int(packet.src), sim_cmd, allow_dtn=False)
 
     def _expire_recent_ctrl(self):
         while len(self._recent_ctrl) > 32:

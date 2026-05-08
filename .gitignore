@@ -9,6 +9,10 @@ esp_log.txt
 overview.md
 .pytest_cache
 
+# AI tooling
+.claude/
+.cursor/
+
 
 
 # C extensions

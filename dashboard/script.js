@@ -1212,6 +1212,7 @@ function handleMeshRx(data) {
 
     _ctlConsumeAck(src, payload);
     _handleDebugAck(payload);
+    if (payload.startsWith('SIM:CMD:')) { _handleSimCmd(src, payload); return; }
 
     meshMsgCount++;
     document.getElementById('meshMsgCount').innerText = meshMsgCount;
@@ -1415,6 +1416,49 @@ async function setTopoInterval() {
     if (isNaN(secs) || secs < 0) return;
     await _sendTopoCmd(`TOPO:INTERVAL:${secs}`);
     log(`topology interval set to ${secs}s`);
+}
+
+// ── SIM:CMD handler — robot sends SIM:CMD back over mesh when BLE-connected ──
+// Payload format: SIM:CMD:{ctrl_id}:{inner_cmd}
+// We process it locally (update simulation) then send SIM:ACK:{ctrl_id} back.
+async function _handleSimCmd(robotSrc, payload) {
+    const rest = payload.slice(8); // strip "SIM:CMD:"
+    const sep = rest.indexOf(':');
+    if (sep < 0) return;
+    const ctrlId = rest.slice(0, sep);
+    const innerCmd = rest.slice(sep + 1);
+    ctlLog('SIM:CMD ' + ctrlId + ' → ' + innerCmd, 'ack-pending');
+    // Execute the simulation step locally
+    _applySimCmd(innerCmd);
+    // Send ACK back to the robot over mesh
+    try {
+        if (writeChar) {
+            await send('SEND_NODE:' + robotSrc + ':SIM:ACK:' + ctrlId);
+        } else if (_serialWriter && _serialMyId) {
+            await _serialWriter.write('TO:' + robotSrc + ':SIM:ACK:' + ctrlId + '\n');
+        }
+    } catch (e) {
+        ctlLog('SIM:ACK send failed: ' + (e && e.message ? e.message : e), 'ack-err');
+    }
+}
+
+// Apply a single inner rover command to the local simulation state.
+function _applySimCmd(cmd) {
+    const upper = String(cmd || '').trim().toUpperCase();
+    if (upper === 'S' || upper === 'STOP') { _ctlMotion = null; return; }
+    if (upper.startsWith('ROV:')) { _applySimCmd(cmd.slice(4)); return; }
+    if (upper.startsWith('MOVE:')) {
+        _ctlMoveRover(parseFloat(upper.slice(5)) || 0);
+    } else if (upper.startsWith('REV:')) {
+        _ctlMoveRover(-(parseFloat(upper.slice(4)) || 0));
+    } else if (upper.startsWith('TURN:')) {
+        setBearing((_ctlBearing + (parseFloat(upper.slice(5)) || 0) + 360) % 360);
+    } else if (upper.startsWith('HEADING:')) {
+        setBearing(parseFloat(upper.slice(8)) || 0);
+    } else if (upper.startsWith('H:')) {
+        setBearing(parseFloat(upper.slice(2)) || 0);
+    }
+    updateControlMap();
 }
 
 async function _sendTopoCmd(cmd) {
@@ -2311,7 +2355,6 @@ function updateControlDstSelect() {
         if (n.id === meshMyId) return;
         if ((n._fade || 0) >= 1) return;
         if ((n.role || '').toUpperCase() !== 'E') return;
-        if (!n._hasLinks) return;
         if (!_ctlNodeIsFresh(n)) return;
         const opt = document.createElement('option');
         opt.value = String(n.id);
@@ -2331,7 +2374,6 @@ function _selectedControlEndpoint() {
     if (!node) return null;
     if ((node.role || '').toUpperCase() !== 'E') return null;
     if ((node._fade || 0) >= 1 || node.gone) return null;
-    if (!node._hasLinks) return null;
     if (!_ctlNodeIsFresh(node)) return null;
     return { id: dst, node };
 }
@@ -2405,20 +2447,23 @@ function _ctlEncodeRoverCommand(cmd) {
 }
 
 function _ctlAckTimeoutForCommand(cmd, speedOverride = null) {
+    // Base mesh round-trip latency: BLE→controller→relay→robot + SIM:CMD back + SIM:ACK
+    // ≈ 4 mesh hops × ~300ms avg (jitter + radio) = ~1200ms, plus 3s safety margin → 5000ms base.
+    const MESH_RTT_BUFFER = 5000;
     const text = String(cmd || '').trim().toUpperCase();
     const speed = Number.isFinite(speedOverride) && speedOverride > 0 ? speedOverride : _ctlSpeed;
     if (text.startsWith('MOVE:')) {
         const px = Math.abs(parseFloat(text.slice(5)) || 0);
-        return Math.max(4500, Math.round((px / _ctlSpeedPxPerSec(speed)) * 1000) + 3500);
+        return Math.max(MESH_RTT_BUFFER, Math.round((px / _ctlSpeedPxPerSec(speed)) * 1000) + MESH_RTT_BUFFER);
     }
     if (text.startsWith('REV:')) {
         const px = Math.abs(parseFloat(text.slice(4)) || 0);
-        return Math.max(4500, Math.round((px / _ctlSpeedPxPerSec(speed)) * 1000) + 3500);
+        return Math.max(MESH_RTT_BUFFER, Math.round((px / _ctlSpeedPxPerSec(speed)) * 1000) + MESH_RTT_BUFFER);
     }
     if (text.startsWith('F:') || text.startsWith('B:')) {
-        return Math.max(4500, (parseInt(text.split(':')[1] || '0', 10) || 0) + 3500);
+        return Math.max(MESH_RTT_BUFFER, (parseInt(text.split(':')[1] || '0', 10) || 0) + MESH_RTT_BUFFER);
     }
-    return 4500;
+    return MESH_RTT_BUFFER;
 }
 
 function cancelControlSends() {
