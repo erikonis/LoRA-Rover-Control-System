@@ -1,6 +1,6 @@
 # Dashboard
 
-Browser control panel for the LoRa mesh network. Three tabs: **connect**, **mesh**, **serial**.
+Browser control panel for the LoRa mesh network. Four tabs: **connect**, **mesh**, **serial**, and **control**.
 
 No server required — open `dashboard/index.html` directly in Chrome or Edge.
 

@@ -27,17 +27,21 @@ At SF7/125 kHz, airtime for a short packet is under 50 ms. That's fast enough fo
 ### HELLO (`H`)
 
 ```
-H:<src>
+H:<src>:<role>:<sf>[:nid,rssi,snr;...]
 ```
 
-Broadcast once every 10 seconds. Not forwarded — one hop only.
+Broadcast once every 10 seconds (adaptive: 5 s in BOOT/ACTIVE, 30 s in QUIET). Not forwarded — one hop only.
 
-Purpose: announce yourself to direct neighbors. Every node that hears a HELLO adds the sender to its neighbor table with the measured RSSI and SNR.
+Purpose: announce yourself to direct neighbors. Every node that hears a HELLO adds the sender to its neighbor table with the measured RSSI and SNR. The `role` field is the single-letter role code (C=controller, R=relay, E=endpoint). The `sf` field tells neighbors what spreading factor this node is using.
+
+Extended format piggybacks the sender's neighbor RSSI/SNR list after the SF field. This gives every hello receiver a mini topology snapshot at zero extra airtime cost, and feeds the `TopologyTracker`.
 
 Example:
 ```
-H:2
+H:2:R:7
+H:3:C:7:1,-45,12.0;4,-68,5.5
 ```
+The first line: node 2 is a relay at SF7 with no neighbors. The second line: node 3 is the controller at SF7, and it can hear nodes 1 (RSSI −45, SNR 12.0) and 4 (RSSI −68, SNR 5.5).
 
 ### ROUTE_AD (`R`)
 
@@ -80,15 +84,56 @@ Example — unicast from node 1 to node 3, via node 2, TTL 5, carrying a servo c
 D:1:3:2:17:5:SERVO:90
 ```
 
+### TOPOLOGY (`T`) — inside D payload
+
+```
+T:<src>:<seq>:<nid1,rssi1,snr1>;<nid2,rssi2,snr2>;...
+```
+
+Broadcast as a D packet payload, sent event-driven (on neighbor set change) with a max-interval fallback that depends on the adaptive mode (BOOT 30 s, ACTIVE 60 s, NORMAL 120 s, QUIET 300 s). Each node sends a snapshot of its current neighbor table. The controller aggregates incoming T: reports into a `TopologyTracker` graph of the full network, including links it cannot directly hear.
+
+T: packets always forward (bypass probabilistic relay) and bypass LBT/CAD to avoid silent suppression from false busy readings. Minimum gap between consecutive T: reports is 15 seconds (enforced by `TOPO_MIN_GAP_S`).
+
+Example — node 3 can hear nodes 1 and 4:
+```
+D:3:0:0:99:6:T:3:5:1,-45,12.0;4,-68,5.5
+```
+
+### ORIENTATION (`O`) — inside D payload
+
+```
+O:<src>:<dst>:<seq>:<dest1,hops1>;<dest2,hops2>;...
+```
+
+Unicast D payload sent when a node detects a new neighbor via HELLO. Contains the sender's full route table (destinations and advertised hop counts). A freshly booted node that hears one peer gets the entire known topology in a single exchange, cutting convergence from ~30 s (one ROUTE_AD cycle) to under 5 s.
+
+Also sent when a node in QUIET mode hears a controller HELLO — this handles controller restarts without waiting for the next periodic topology report.
+
+### WELCOME
+
+Short string payload (`WELCOME:<role>`) sent alongside orientation. Carries the sender's role code so role information propagates through the network even before the sender's own HELLO reaches distant nodes.
+
 ---
 
 ## Routing algorithm
 
-Routing is distance-vector (Bellman-Ford). Fewer hops wins. When hop counts tie, the route with better link RSSI wins by a margin of 4 dBm — so a slightly longer path with a much stronger signal won't displace a shorter one unless the RSSI difference is meaningful.
+Routing is distance-vector (Bellman-Ford) with a composite route score:
+
+```
+score = hops × rssi_per_hop − RSSI_clamped   (lower score wins)
+```
+
+Two modes control `rssi_per_hop`:
+- **HOP_FIRST** (mode 1, rssi_per_hop=200): hops dominate the score. A 1-hop advantage outweighs any RSSI difference.
+- **RSSI_FIRST** (mode 2, rssi_per_hop=20, default): 20 dB of RSSI advantage offsets 1 extra hop.
+
+A route update installs only if `new_score + rssi_margin < cur_score`. The RSSI margin is mode-dependent: 2 dB in ACTIVE (accepts better routes fast), 4 dB in NORMAL, 6 dB in QUIET (resists flapping). This hysteresis prevents route oscillations on minor RSSI variance.
 
 The route table stores: destination → (next_hop, hop_count, link_rssi, last_seen).
 
-Routes expire after 90 seconds with no update. Neighbors expire after 120 seconds with no HELLO. There's no explicit route-error packet, so a dead node takes up to 90 seconds to disappear from the table.
+When the route table has no entry for a destination, `_next_hop_for()` falls back to BFS over the `TopologyTracker` graph (TOPO_ROUTE). This allows routing through topology reports even when no ROUTE_AD has been received for the destination.
+
+Routes expire after 90 seconds with no update, or immediately when the next_hop neighbor expires. Neighbors expire after 120 seconds with no HELLO. There's no explicit route-error packet, so a dead node takes up to 90 seconds to disappear from the table. RERR packets (flooded on forwarding failure) accelerate this: they notify the originator and kick the forwarder into ACTIVE mode for faster beaconing.
 
 ---
 
@@ -121,9 +166,9 @@ Deduplication prevents loops: every node tracks recently-seen (src, mid) pairs a
 
 If a node needs to send a DATA packet but has no route to the destination, it queues the packet instead of dropping it. This is called DTN (Delay-Tolerant Networking).
 
-The queue holds up to 16 packets. Each packet is retried every 3 seconds. If a route to the destination is installed (from a fresh ROUTE_AD), queued packets for that destination are flushed immediately without waiting for the next retry. Packets older than 600 seconds are dropped.
+The queue holds up to 16 packets. Each packet is retried every 3 seconds. If a route to the destination is installed (from a fresh ROUTE_AD), queued packets for that destination are flushed immediately without waiting for the next retry. Packets older than 30 seconds are dropped.
 
-Control-loop payloads (servo commands, motion commands) are not queued — sending a stale servo command after a 10-minute delay would be dangerous. Only informational and diagnostic traffic goes into the DTN queue.
+Control-loop payloads (servo commands, motion commands) are not queued — sending a stale servo command after a route recovery would be dangerous. Only informational and diagnostic traffic goes into the DTN queue.
 
 ---
 
@@ -171,13 +216,19 @@ BLE MTU is 100 bytes. Payloads over ~90 bytes will be truncated silently.
 
 | Event | Interval |
 |-------|----------|
-| HELLO broadcast | Every 10 s |
-| ROUTE_AD broadcast | Every 30 s |
+| HELLO broadcast | Adaptive: 5 s (BOOT/ACTIVE), 10 s (NORMAL), 30 s (QUIET) |
+| ROUTE_AD broadcast | Adaptive: 5 s (BOOT), 10 s (ACTIVE), 30 s (NORMAL), 60 s (QUIET) |
+| Topology report (T:) | Event-driven; max fallback 30 s (BOOT), 60 s (ACTIVE), 120 s (NORMAL), 300 s (QUIET) |
 | Neighbor table expiry | 120 s since last HELLO |
-| Route table expiry | 90 s since last ROUTE_AD |
+| Route table expiry | 90 s since last ROUTE_AD, or immediate if next_hop neighbor expires |
+| Topology tracker expiry | 180 s since last mention |
+| BOOT duration | 30 s, then transitions to ACTIVE |
+| Mode check interval | 10 s |
 | DTN retry interval | 3 s |
-| DTN max hold time | 600 s |
+| DTN max hold time | 30 s |
 | Flood relay jitter | 50–200 ms random |
+| Route ad jitter | 20–120 ms random |
+| Management TX gap | 750 ms minimum between periodic H/R/T packets |
 
 ---
 
@@ -188,3 +239,5 @@ BLE MTU is 100 bytes. Payloads over ~90 bytes will be truncated silently.
 - Dead nodes take up to 90 seconds to leave the route table. There's no route-error packet.
 - Mesh diameter is capped at 5 relay hops (`ROUTE_TTL` in `mesh_core.py`). Change it if you need more.
 - Single channel, no frequency hopping.
+- Route convergence after node failure can take up to 90 s (route expiry) + one ROUTE_AD cycle.
+- Adaptive SF code exists but is frozen (`SF_AUTO_ENABLED = False`) pending hardware validation.

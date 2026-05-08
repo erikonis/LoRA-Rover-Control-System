@@ -26,18 +26,20 @@ All nodes still send protocol-management packets such as `H` and `R`. That is re
 
 The network uses the fixed-SF7 protocol from the friend's branch:
 
-- `H:<src>` announces a directly reachable neighbor.
+- `H:<src>:<role>:<sf>` announces a directly reachable neighbor. Extended format piggybacks neighbor RSSI/SNR list.
 - `R:<orig>:<fwd>:<mid>:<hops>` advertises routes.
 - `D:<src>:<dst>:<next_hop>:<mid>:<ttl>:<payload>` carries data.
+- `T:<src>:<seq>:<nid,rssi,snr>;...` inside D payload — neighbor snapshot for topology aggregation.
+- `O:<src>:<dst>:<seq>:<dest,hops>;...` inside D payload — route table to new neighbor for fast convergence.
 
 Forwarding is intentionally conservative:
 
-- Unicast packets use the route table when possible.
-- Route table updates prefer lower hop count, then require an RSSI margin before switching equal-hop routes.
-- Duplicate data and route advertisements are dropped by `(src, mid)` / `(orig, mid)`.
-- Broadcast control packets are dropped. Endpoint commands must be addressed to a specific endpoint.
-- DTN is disabled for control payloads so stale movement or servo commands do not execute after route recovery.
-- LoRa send defaults to listen-before-talk where the driver supports it.
+- Unicast packets use the route table when possible. Falls back to TopologyTracker BFS (TOPO_ROUTE) when route table has no entry.
+- Route table updates use a composite score (hops × rssi_per_hop − RSSI) with mode-dependent RSSI margin (2/4/6 dB).
+- Duplicate data and route advertisements are dropped by `(src, mid)` / `(orig, mid)` dedup caches (60 entries each).
+- Broadcast control packets are dropped on non-endpoint nodes. Endpoint commands must be addressed to a specific endpoint.
+- DTN is disabled for control payloads (30 s TTL for non-control). Stale movement or servo commands do not execute after route recovery.
+- LoRa send defaults to listen-before-talk where the driver supports it. Topology reports (T:) bypass LBT to avoid silent suppression.
 
 ## Endpoint Hardware
 
@@ -57,17 +59,17 @@ MG90S is normally a PWM servo. The Seeed Bus Servo Driver Board is documented fo
 
 See `toDevice/hardware/ENDPOINT_SERVO_WIRING.md` before changing code. If the servo connector DATA pin is not directly connected to a XIAO `D*` pin, PWM mode cannot drive it.
 
-## Friend Library Analysis
+## SX1262 Driver
 
-`toDevice/sx1262.py` is the friend's custom SX1262 CircuitPython driver. It is not a mesh library. It provides the radio operations this firmware depends on:
+`toDevice/sx1262.py` is a custom SX1262 CircuitPython driver written from scratch against the Semtech datasheet. It provides radio operations this firmware depends on:
 
-- SX1262 initialization for the project boards.
-- RF switch integration.
-- Fixed SF7 modulation settings.
-- Async receive helpers such as `recv_start` and `recv_poll`.
-- CAD/listen-before-talk support through `send_lbt`.
-- RSSI and SNR access used by route and neighbor management.
+- SX1262 initialization for both board profiles (nRF52840 crystal, ESP32-S3 TCXO).
+- RF switch integration (toggled internally; firmware never touches the switch).
+- Fixed SF7 modulation settings with LDRO auto-configuration.
+- Async receive helpers: `recv_start()` / `recv_poll()` for non-blocking RX.
+- CAD/listen-before-talk support through `send_lbt()` with exponential backoff.
+- Instantaneous RSSI via `getRSSIInst()` — read channel without receiving a packet.
+- TX-done via IRQ polling (no blind sleep after TX).
+- CRC / header error detection reported in recv result tuple.
 
-For now, the library is necessary because the hardware and network layers rely on those driver behaviors. Replacing it is possible, but it should be treated as a separate hardware validation task: find an upstream SX1262 driver with equivalent RF switch, CAD/LBT, async RX, TCXO/LDO, RSSI, and SNR support, then field-test it on both board profiles.
-
-The containment rule is that only `toDevice/hardware/` and `RadioAdapter` should depend on `sx1262.py`. Endpoint and network policy code should not import driver-specific APIs directly.
+The containment rule: only `toDevice/hardware/` and `RadioAdapter` should depend on `sx1262.py`. Endpoint and network policy code should not import driver-specific APIs directly.

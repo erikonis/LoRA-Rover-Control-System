@@ -2,7 +2,7 @@
 
 The dashboard is a browser app at `dashboard/index.html`. No server, no npm, no build step. Open it in Chrome or Edge.
 
-It has three tabs: **connect**, **mesh**, and **serial**.
+It has four tabs: **connect**, **mesh**, **serial**, and **control**.
 
 ---
 
@@ -102,6 +102,12 @@ You can also use `NEIGHBORS` and `ROUTES` to query any node's routing state over
 ### Animated packets
 
 Small particles animate along links when packets move through the mesh. This is visual only — it doesn't represent exact packet paths, just activity.
+
+---
+
+## Control tab
+
+Waypoint planner for robot control. Grid map with compass rose showing current bearing. Click anywhere to add a waypoint. Drag to reorder the queue. The tab sends `FWD:` and `HEADING:` commands to the selected endpoint node, waits for ACK before advancing, and reverts the simulated rover position if a route fails. The full command-ACK-advance loop is visible in the control log.
 
 ---
 

@@ -8,8 +8,8 @@ Edit this file per board before deployment, or override values in code.py.
 GROUP_ID = 13
 NODE_ID = 1
 BOARD_PROFILE = "esp32_sx1262"   # esp32_sx1262 | nrf52840_sx1262
-ROLE = "controller"  # controller | relay | endpoint | observer
-ALLOW_EXTERNAL_COMMANDS = ROLE == "controller"
+ROLE = "C"            # C=controller | R=relay | E=endpoint (single-letter, matches protocol)
+ALLOW_EXTERNAL_COMMANDS = (ROLE == "C")
 
 FREQ_BASE_MHZ = 900.0
 FREQ_STEP_MHZ = 1.0
@@ -36,11 +36,11 @@ ROUTE_SWITCH_MARGIN = 0
 ROUTE_RSSI_MARGIN_DB = 4
 
 CONTROL_PREFIXES = (
-    "CMD:",
-    "ENDPOINT:",
-    "SERVO:",
-    "CAPS?",
-    "PING",
+    "CMD:", "ENDPOINT:", "SERVO:", "CAPS?", "PING",
+    "CTRL:", "ROV:", "SIM:",
+    "F", "B", "L", "R", "S", "+", "-",
+    "FORWARD", "BACKWARD", "LEFT", "RIGHT", "STOP",
+    "H:", "V:", "HEADING:", "SPEED:", "FWD:", "BACK:", "MOVE:", "REV:",
 )
 
 RELAY_JITTER_MIN_S = 0.05

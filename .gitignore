@@ -9,10 +9,12 @@ esp_log.txt
 overview.md
 .pytest_cache
 
-# AI tooling
+# Project files not for submission
 .claude/
 .cursor/
-
+report.tex
+CLAUDE.md
+*CLAUDE*
 
 
 # C extensions
