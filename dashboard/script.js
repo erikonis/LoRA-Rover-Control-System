@@ -1248,7 +1248,7 @@ function handleMeshRx(data) {
         id: _particleId++,
         srcId: src,
         dstId: meshMyId,
-        color: rssiColor(rssi),
+        color: linkQualityColor(rssi, snr),
         born: Date.now()
     });
 
