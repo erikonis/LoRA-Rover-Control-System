@@ -69,11 +69,11 @@ DTN_QUEUE_MAX = 16
 
 ROUTE_SWITCH_MARGIN  = 0
 ROUTE_RSSI_MARGIN_DB = 4
-ROUTE_RSSI_PER_HOP   = 15  # dB advantage that offsets 1 additional hop in composite metric
+ROUTE_RSSI_PER_HOP   = 20  # dB advantage that offsets 1 additional hop in composite metric
 
 # Routing mode: 1 = HOP_FIRST (fewer hops wins), 2 = RSSI_FIRST (best link quality wins)
 # Mode 1: rssi_per_hop=200 (hop difference >> RSSI range, hops always dominate)
-# Mode 2: rssi_per_hop=1  (RSSI dominates, 1 extra hop costs only 1 dB in score)
+# Mode 2: rssi_per_hop=20 (one extra hop is worth 20 dB of signal strength)
 ROUTING_MODE         = 2  # 1=HOP_FIRST, 2=RSSI_FIRST (default)
 _ROUTING_RSSI_PER_HOP = {1: 200, 2: 20}  # mode 2: need 20dB/hop advantage to prefer extra hop
 
@@ -1234,7 +1234,7 @@ def _relay_probability(rssi):
 
 def _route_score(hops, rssi, rssi_per_hop=ROUTE_RSSI_PER_HOP):
     """Composite route metric. Lower score = better route.
-    rssi_per_hop controls mode: 200=HOP_FIRST, 1=RSSI_FIRST, 15=balanced.
+    rssi_per_hop controls mode: 200=HOP_FIRST, 20=RSSI_FIRST (default).
     """
     if rssi is None or int(rssi) <= -999:
         return int(hops) * int(rssi_per_hop) + 100

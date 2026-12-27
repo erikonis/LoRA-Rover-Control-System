@@ -2,12 +2,12 @@
 
 # dB advantage that compensates for 1 additional hop in the composite route metric.
 # A 3-hop route at -50 dBm scores better than a 2-hop route at -115 dBm.
-ROUTE_RSSI_PER_HOP = 15
+ROUTE_RSSI_PER_HOP = 20
 
 
 def _route_score(hops, rssi, rssi_per_hop=ROUTE_RSSI_PER_HOP):
     """Composite route metric. Lower = better.
-    rssi_per_hop controls mode: 200=HOP_FIRST, 1=RSSI_FIRST, 15=balanced.
+    rssi_per_hop controls mode: 200=HOP_FIRST, 20=RSSI_FIRST (default).
     """
     if rssi is None or int(rssi) <= -999:
         return int(hops) * int(rssi_per_hop) + 100

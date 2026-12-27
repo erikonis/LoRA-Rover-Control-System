@@ -123,6 +123,8 @@ Routing is distance-vector (Bellman-Ford) with a composite route score:
 score = hops × rssi_per_hop − RSSI_clamped   (lower score wins)
 ```
 
+`RSSI_clamped` is the RSSI of the link limited to the range from −130 to −30 dBm.
+
 Two modes control `rssi_per_hop`:
 - **HOP_FIRST** (mode 1, rssi_per_hop=200): hops dominate the score. A 1-hop advantage outweighs any RSSI difference.
 - **RSSI_FIRST** (mode 2, rssi_per_hop=20, default): 20 dB of RSSI advantage offsets 1 extra hop.
