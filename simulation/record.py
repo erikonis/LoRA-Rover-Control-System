@@ -25,7 +25,7 @@ def record(relay, improved, seed):
     """Commands as [seconds, hops, delay]; a hop is [from, to, received]."""
     sim = Simulation(POSITIONS, ROLES, seed, shadowing_db=2)
     configure(sim, "calm" if improved else "signal")
-    commands, open_hops = [], {}
+    commands, open_hops = [], {}  # {packet: hop}
 
     def number(packet):
         parts = packet.data.decode().split(":", 6)
@@ -39,10 +39,10 @@ def record(relay, improved, seed):
         if found:
             hop = [packet.sender, found[1], 0]
             commands[found[0]][1].append(hop)
-            open_hops[id(packet)] = hop
+            open_hops[packet] = hop
 
     def on_reception(packet, node):
-        hop = open_hops.get(id(packet))
+        hop = open_hops.get(packet)
         if hop and hop[1] == node:
             hop[2] = 1
 
@@ -79,7 +79,7 @@ def main():
                   "of", BEFORE, "| after", sum(d is not None for _, _, d in late), "of", AFTER,
                   "first after", first)
     links = [[a, b, round(rssi)] for a, others in sim.channel.link_rssi.items()
-             for b, rssi in others.items() if a < b and sim.channel.audible(rssi - 1.5)]
+             for b, rssi in others.items() if a < b and sim.channel.audible(rssi + 3)]
     data = {"positions": {n: [round(x), round(y)] for n, (x, y) in POSITIONS.items()},
             "links": links, "gap": GAP_S, "runs": runs}
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results", "demo.json")
