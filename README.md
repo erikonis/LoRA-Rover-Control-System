@@ -1,14 +1,20 @@
 # LoRa Rover Control System
 
+[![Tests](https://github.com/erikonis/LoRA-Rover-Control-System/actions/workflows/tests.yml/badge.svg)](https://github.com/erikonis/LoRA-Rover-Control-System/actions/workflows/tests.yml)
+
 A multi-hop LoRa mesh network for wireless command and telemetry. A browser dashboard connects over BLE to a gateway node, which relays commands across a network of LoRa radios. The endpoint node forwards commands to a browser-based rover simulator for visualization and testing.
 
 [Project page](https://erikonis.github.io/projects/lora-mesh/) with recorded runs of the simulated network.
+
+![Mesh tab of the dashboard with a controller, seven relays, two endpoints and a message log](docs/dashboard.webp)
+
+*The mesh tab of the dashboard with ten nodes: one controller (N1), seven relays, and two endpoints (N9 and N10).*
 
 ```
 Browser ── BLE ── nRF52840 (gateway) ── LoRa ── ESP32 relay ── ESP32 endpoint ── Serial ── RobotSim
 ```
 
-All firmware runs CircuitPython. No servers, no cloud, no installation beyond flashing a few files. Physical actuators are not required — the rover simulation closes the demo loop.
+All firmware runs CircuitPython. No servers, no cloud, no installation beyond flashing a few files. Physical actuators are not required, because the rover is simulated in the browser.
 
 ---
 
@@ -17,10 +23,25 @@ All firmware runs CircuitPython. No servers, no cloud, no installation beyond fl
 | Qty | Part | Role |
 |-----|------|------|
 | 1 | Seeed XIAO nRF52840 Sense + Wio-SX1262 LoRa kit | Gateway / controller |
-| 1–N | Seeed XIAO ESP32-S3 + Wio-SX1262 LoRa kit | Relay nodes |
+| 1 to N | Seeed XIAO ESP32-S3 + Wio-SX1262 LoRa kit | Relay nodes |
 | 1 | Seeed XIAO ESP32-S3 + Wio-SX1262 LoRa kit | Endpoint |
 
 The nRF handles BLE. An ESP32-S3 can also serve as controller over USB serial. All boards share the same LoRa parameters: 912.0 MHz, SF7, 125 kHz BW, 22 dBm TX.
+
+### Radio frequency
+
+> **Check the rules of your country before you switch on a board.** The default of 912 MHz is not
+> in any band that the European recommendation for short range devices lists.
+
+The frequency is 900 MHz plus one MHz for each group number above 1, so the default `GROUP_ID` of 13 gives 912 MHz.
+Another group number also changes the frequency.
+
+For short range devices in Europe, [ERC Recommendation 70-03](https://docdb.cept.org/download/4635) (edition of
+February 2025, annex 1) lists 863 to 870 MHz. In most parts of this band a device may send with 25 mW for 0.1 or 1 % of
+the time, unless it listens before it sends and changes its frequency. The firmware sends with 22 dBm, which is about
+160 mW, and has no limit on its share of the time. For use in Europe, `FREQ_BASE_MHZ` and `LORA_TX_POWER` in
+`toDevice/mesh_core.py` must be changed and such a limit must be added. This was not tested. National rules can differ
+from the recommendation.
 
 ---
 
@@ -42,12 +63,12 @@ python -m http.server 8000
 ### 2. Flash your nodes
 
 1. Plug in a board over USB. It mounts as `CIRCUITPY`.
-2. In the **connect** tab, set `GROUP_ID` (any number, same on all nodes).
+2. In the **connect** tab, set `GROUP_ID` (same on all nodes, it also sets the [frequency](#radio-frequency)).
 3. Set `NODE_ID` (unique per board, starting from 1).
 4. Pick the board type and role:
-   - nRF52840 → role `C` (controller/gateway)
-   - ESP32 relay → role `R`
-   - ESP32 endpoint → role `E`
+   - nRF52840 with role `C` (controller/gateway)
+   - ESP32 relay with role `R`
+   - ESP32 endpoint with role `E`
 5. Click **Flash** and select the `CIRCUITPY` drive when prompted.
 6. The board reboots automatically.
 
@@ -57,12 +78,12 @@ Repeat for each board. Controller is always node 1. Relays and endpoints get IDs
 
 1. Power on all boards.
 2. In the **connect** tab, click **Scan** and pair with the nRF52840.
-3. Switch to the **mesh** tab. Nodes appear as they discover each other (10–30 s).
+3. Switch to the **mesh** tab. Nodes appear as they discover each other (10 to 30 s).
 4. Open the **RobotSim** (`RobotSim/index.html`), connect to the endpoint over Web Serial.
 5. Pick a destination node in the mesh tab and send a command:
-   - `CAPS?` — ask the endpoint what it supports
-   - `PING` — round-trip echo test
-   - `FWD:100` or `HEADING:90` — rover movement (sent via the control tab waypoint planner)
+   - `CAPS?`: ask the endpoint what it supports
+   - `PING`: round-trip echo test
+   - `FWD:100` or `HEADING:90`: rover movement (sent via the control tab waypoint planner)
 
 The rover simulation renders each command visually, so you can verify end-to-end delivery without physical hardware.
 
@@ -75,7 +96,7 @@ toDevice/
   sx1262.py        Custom SX1262 CircuitPython driver
   mesh_core.py     Full mesh runtime (flashed to every board)
   code.py          Board entrypoint (imports mesh_core, runs main loop)
-  software/        Modular source (mesh_core.py is the inlined build)
+  software/        Earlier modular version, not flashed to the boards (see below)
     protocol/      Packet encoding (H/R/D/T/O)
     network/       Routing, forwarding, DTN, neighbor/route tables
     endpoints/     Role behavior (controller, relay, endpoint)
@@ -92,6 +113,26 @@ docs/
   robotsim.md      RobotSim reference
   protocol.md      Packet format and routing protocol
 ```
+
+The boards run `mesh_core.py`. Its sections name the modules in `software/` from which they were taken, but it was
+developed further by hand. Adaptive beacon intervals, the tracking of the topology, and the confirmation of each hop
+exist only in `mesh_core.py`. No script builds one from the other.
+
+---
+
+## Tests
+
+The tests need Python 3 on a computer and no boards.
+
+```bash
+pip install pytest greenlet
+python -m pytest tests
+```
+
+They cover the packet format, the routing, the queue for lost routes, the confirmation of each hop, and the recovery of
+the radio driver after a failed transmission. `tests/test_simulation.py` runs the firmware of nine nodes in the
+[simulator](simulation/README.md) and compares the result with the stored recording. GitHub Actions runs all tests
+after every push.
 
 ---
 

@@ -10,7 +10,7 @@ All nodes use the same settings. Mixing parameters breaks everything.
 
 | Parameter | Value |
 |-----------|-------|
-| Frequency | 912.0 MHz |
+| Frequency | 912.0 MHz with the default `GROUP_ID` of 13, see [Radio frequency](../README.md#radio-frequency) |
 | Bandwidth | 125 kHz |
 | Spreading factor | SF7 |
 | Coding rate | 4/5 |
