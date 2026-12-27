@@ -134,6 +134,7 @@ class Simulation:
         self.on_output = on_output or (lambda node, text: None)
         self.on_delivery = lambda node, packet: None
         self.on_transmission = lambda packet: None
+        self.on_reception = lambda packet, node: None
         controller = next(n for n, role in roles.items() if role == "C")
         boot = random.Random(f"{seed}/boot")
         self.nodes = {n: Node(self, n, roles[n], controller, seed, boot.uniform(0, boot_spread_s))

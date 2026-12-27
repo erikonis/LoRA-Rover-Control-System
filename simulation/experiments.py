@@ -22,7 +22,7 @@ PROCESSES = 3
 
 SIZES = (5, 10, 15, 20, 25)
 NETWORKS = 10
-ROUTED = ("signal", "hops", "confirmed", "reliable")
+ROUTED = ("signal", "hops", "confirmed", "reliable", "calm")
 METHODS = ROUTED + ("flood", "plain flood")
 
 
@@ -48,16 +48,24 @@ def configure(sim, method):
     signal, hops   the two routing modes of the firmware as it was submitted
     confirmed      signal, and every hop is confirmed (HOP_CONFIRM)
     reliable       confirmed, and weak links are avoided (LINK_MARGIN)
+    calm           reliable, and an unstable network keeps the beacon intervals of a normal one
     flood          only the broadcast of the firmware, without hello packets and routes
     plain flood    the same, but every node repeats every packet once
     """
     for node in sim.nodes.values():
         node.firmware.ROUTING_MODE = {"hops": 1}.get(method, 2)
-        node.firmware.HOP_CONFIRM = method in ("confirmed", "reliable")
-        node.firmware.LINK_MARGIN = method == "reliable"
+        node.firmware.HOP_CONFIRM = method in ("confirmed", "reliable", "calm")
+        node.firmware.LINK_MARGIN = method in ("reliable", "calm")
+        if method == "calm":
+            calm_beacons(node.firmware)
         node.beacons = method in ROUTED
         if method == "plain flood":
             node.firmware._relay_probability = lambda rssi: 1.0
+
+
+def calm_beacons(firmware):
+    intervals = firmware.MODE_INTERVALS
+    intervals[firmware.MODE_ACTIVE] = intervals[firmware.MODE_NORMAL]
 
 
 def send(mesh, destination, text, method):

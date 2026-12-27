@@ -78,6 +78,7 @@ class Channel:
                 self.counts["collided"] += 1
             else:
                 self.counts["received"] += 1
+                self.sim.on_reception(packet, node)
                 radio.deliver(packet.data, rssi, rssi - NOISE_FLOOR_DBM)
 
     def _collides(self, packet, node, rssi):

@@ -91,6 +91,22 @@ class HopConfirmTests(unittest.TestCase):
         hops = [p.split(b":")[3] for p in self.data_packets()]
         self.assertEqual(hops, [b"2", b"2", b"2", b"3"])
 
+    def test_returned_packet_goes_to_another_neighbour(self):
+        self.run_silent(self.mesh.send_data, 9, "F")
+        self.mesh.topo_tracker.feed(mesh_core.TopologyPacket(3, 1, {9: (-80, 5.0)}), self.clock.now)
+        self.receive(b"D:1:9:1:1:5:F")  # node 2 would route over this node
+        self.assertEqual(self.radio.sent[1:], [b"A:1:1", b"D:1:9:3:1:4:F"])
+
+    def test_packet_without_a_route_is_never_confirmed(self):
+        for _ in range(2):
+            self.receive(b"D:5:77:1:7:5:F")
+        self.assertEqual([p for p in self.radio.sent if p.startswith(b"A:")], [])
+
+    def test_management_packets_are_not_confirmed(self):
+        self.run_silent(self.mesh.send_data, 9, "WELCOME:C")
+        self.repeat(5)
+        self.assertEqual(len(self.data_packets()), 1)
+
     def test_silent_neighbour_is_used_again_later(self):
         self.run_silent(self.mesh.send_data, 9, "F")
         self.repeat(3)
