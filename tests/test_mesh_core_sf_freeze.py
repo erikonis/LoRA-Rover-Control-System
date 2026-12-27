@@ -165,14 +165,16 @@ class MeshCoreSfFreezeTests(unittest.TestCase):
     def test_expired_neighbor_wakes_active_and_reports_topology(self):
         radio = FakeRadio()
         mesh = mesh_core.MeshNetwork(3, radio, role="R")
-        mesh.neighbors.update(1, rssi=-70, snr=13, role="E", now_s=0)
+        # Relative to the clock, which starts at zero when the computer is switched on.
+        now = __import__("time").monotonic()
+        mesh.neighbors.update(1, rssi=-70, snr=13, role="E",
+                              now_s=now - mesh_core.NEIGHBOR_EXPIRE_S - 1)
         with redirect_stdout(StringIO()):
             mesh._set_mode(mesh_core.MODE_QUIET)
-        now = __import__("time").monotonic()
         mesh._last_hello = now
         mesh._last_route = now
         mesh._last_topo = now
-        mesh._last_expire = 0
+        mesh._last_expire = now - mesh_core.EXPIRE_INTERVAL_S - 1
 
         with redirect_stdout(StringIO()):
             mesh.tick()
