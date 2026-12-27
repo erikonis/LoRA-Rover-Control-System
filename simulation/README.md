@@ -1,0 +1,102 @@
+# Simulation of Larger Networks
+
+Follow-up of December 2026. The project was submitted in May 2026 and tested with a few boards on a
+desk (tag `submitted`). This folder examines what happens in networks that could not be built: up to 25 nodes,
+paths of up to five hops, and relays that fail.
+
+## Method
+
+The simulator runs the firmware itself. Every node loads its own copy of `toDevice/mesh_core.py` and of the
+driver `toDevice/sx1262.py`. Only the clock, the random numbers, and the SPI chip are replaced.
+
+| Part | Model |
+|---|---|
+| Transmission time | formula of Semtech AN1200.13 for SF7, 125 kHz, coding rate 4/5 |
+| Signal strength | log-distance model, a fixed deviation for each link, and a small one for each packet |
+| Reception | possible down to -7.5 dB signal-to-noise ratio, which is about -124 dBm |
+| Collisions | a packet is lost if another one overlaps it and is not at least 6 dB weaker |
+| Sending | a node that sends or waits in the driver does not hear anything |
+
+With three nodes at desk distance, the simulated firmware behaves as the boards in the report did: a node is
+known in less than 10 s, and an answer over one hop takes 117 ms (report: below 200 ms).
+
+Node 1 is the controller. After 300 s, in which the nodes find their routes, it sends a short message every 5 s
+to each of the other nodes in turn. The networks are random, with about 1.5 km² for each node, and each node can be
+reached over five hops or fewer. Every method runs in the same networks.
+
+| Method | Description |
+|---|---|
+| signal | firmware as submitted, routing by signal strength (default) |
+| hops | firmware as submitted, routing by number of hops |
+| confirmed | `HOP_CONFIRM`: each hop is confirmed, repeated up to three times, then sent over another neighbour |
+| reliable | confirmed, and `LINK_MARGIN`: links close to the limit of the range are avoided |
+| calm | reliable, and an unstable network does not shorten its beacon intervals |
+| flood | no routes and no beacons, nodes repeat each message with the probability of the firmware |
+| plain flood | no routes and no beacons, each node repeats each message once |
+
+## Results
+
+### Size of the network
+
+Messages that arrived, mean of 10 networks for each size:
+
+| Nodes | signal | hops | confirmed | reliable | calm | flood | plain flood |
+|---|---|---|---|---|---|---|---|
+| 5 | 92 % | 92 % | 100 % | 100 % | 100 % | 96 % | 99 % |
+| 10 | 70 % | 72 % | 98 % | 97 % | 99 % | 98 % | 99 % |
+| 15 | 50 % | 53 % | 96 % | 94 % | 96 % | 99 % | 99 % |
+| 20 | 39 % | 37 % | 83 % | 84 % | 84 % | 99 % | 99 % |
+| 25 | 38 % | 38 % | 85 % | 86 % | 86 % | 99 % | 100 % |
+
+Sum of the time in which the nodes send, as a share of the whole time. Nodes that do not hear each other can
+send at once, so the sum can exceed 100 %:
+
+| Nodes | signal | confirmed | calm | plain flood |
+|---|---|---|---|---|
+| 10 | 32 % | 35 % | 29 % | 7 % |
+| 20 | 92 % | 96 % | 84 % | 16 % |
+| 25 | 126 % | 131 % | 113 % | 21 % |
+
+1. The submitted firmware loses many messages as soon as a path has several hops: 75 % arrive over one hop, 46 %
+   over two, and 32 % over three (networks of 10 to 25 nodes). A lost packet is not repeated on the way.
+2. Confirmation of each hop raises this to 99 %, 96 %, and 85 %.
+3. The network is filled by its own management. With 20 nodes, messages take 1.5 % of the time, while hello packets,
+   route advertisements, and topology reports take 90 %. This traffic grows faster than the number of nodes and
+   limits the size of the network to about 15 nodes.
+4. At this rate of messages, flooding without any routes delivers more, and it occupies the channel for a
+   sixth of the time. Routes would pay off when messages are frequent. At one command every five seconds they do not.
+
+### Failure of a relay
+
+In 14 networks of 12 nodes, the first relay of a working path was switched off, and a message followed every 3 s:
+
+| Method | Arrived in the 5 minutes after the failure | First arrival after the failure, median (range) |
+|---|---|---|
+| signal | 43 % | 48 s (0 to 138 s) |
+| hops | 42 % | 32 s (0 to 138 s) |
+| confirmed | 73 % | 5 s (0 to 40 s) |
+| reliable | 71 % | 3 s (0 to 14 s) |
+| calm | 80 % | 3 s (0 to 14 s) |
+
+Networks count only if every method had a working path before the failure, which excludes 10 of 24.
+
+## Limits
+
+- `HOP_CONFIRM` and `LINK_MARGIN` are switched off by default. They passed the simulation and the tests in `tests/`,
+  and were not run on boards.
+- The model does not contain the time that CircuitPython needs for calculations and for collecting garbage,
+  other senders in the band, or obstacles.
+- The differences between confirmed, reliable, and calm are smaller than the variation between the networks.
+- The legal limits on transmission time in the band were not considered.
+
+## Use
+
+```
+pip install greenlet
+python simulation/experiments.py size       # about 15 minutes with three processes
+python simulation/experiments.py failure    # about 4 minutes
+python simulation/record.py                 # recording for the demonstration on the website
+python tests/test_hop_confirm.py
+```
+
+The raw results are in `results/`.

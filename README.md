@@ -82,6 +82,8 @@ toDevice/
 
 dashboard/         Browser control panel (connect, mesh view, serial, control)
 RobotSim/          Browser rover simulator (receives commands via Web Serial)
+simulation/        Runs the firmware of up to 25 nodes on a computer, with results
+tests/             Tests of the firmware without boards
 
 docs/
   dashboard.md     Dashboard reference
@@ -110,6 +112,7 @@ TO:<id>:<text>   unicast to a specific node
 - [Dashboard](docs/dashboard.md)
 - [RobotSim](docs/robotsim.md)
 - [Protocol and routing](docs/protocol.md)
+- [Simulation of larger networks](simulation/README.md)
 
 ---
 

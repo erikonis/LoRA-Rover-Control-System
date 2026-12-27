@@ -145,6 +145,22 @@ Routes expire after 90 seconds with no update, or immediately when the next_hop 
 
 When `dst ≠ 0` and `next_hop ≠ 0`, only the node matching `next_hop` forwards the packet. It looks up its own route table to find the next hop toward `dst`, substitutes that as the new `next_hop`, and re-transmits.
 
+#### Confirmation of each hop (optional)
+
+With `HOP_CONFIRM = True` in `mesh_core.py`, the sender of a unicast packet waits until it hears the next node forward
+it. The last node has nothing to forward and answers with a fourth packet type:
+
+```
+A:<src>:<mid>
+```
+
+`src` and `mid` are those of the confirmed packet. Without confirmation within 0.7 s the packet is repeated, up to
+three times, and then sent over another neighbour. A packet that comes back also goes to another neighbour. Older
+firmware ignores `A`. The option is off by default and was tested in the [simulation](../simulation/README.md),
+not on boards.
+
+`LINK_MARGIN = True` counts a link below −118 dBm as three additional hops.
+
 ### Flood
 
 When `dst = 0` or `next_hop = 0`, every node that hears the packet decides independently whether to relay it. The relay probability depends on the RSSI of the incoming signal:
