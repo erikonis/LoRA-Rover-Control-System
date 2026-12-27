@@ -77,6 +77,20 @@ ROUTE_RSSI_PER_HOP   = 20  # dB advantage that offsets 1 additional hop in compo
 ROUTING_MODE         = 2  # 1=HOP_FIRST, 2=RSSI_FIRST (default)
 _ROUTING_RSSI_PER_HOP = {1: 200, 2: 20}  # mode 2: need 20dB/hop advantage to prefer extra hop
 
+# ── Reliable delivery (follow-up, evaluated in simulation only) ───────────────
+# Both options are off, which is the firmware tested on the boards. See simulation/README.md.
+# LINK_MARGIN: a link close to the demodulation limit counts as several extra hops.
+# HOP_CONFIRM: every hop of a unicast packet is confirmed. The sender hears the next node
+# forward the packet; the last node answers with "A:<src>:<mid>", which older firmware ignores.
+# Without confirmation the packet is repeated, then sent over another neighbour.
+LINK_MARGIN        = False
+WEAK_LINK_DBM      = -118    # 6 dB above the limit of SF7 at 125 kHz
+WEAK_LINK_PENALTY  = 60      # the cost of three hops in routing mode 2
+HOP_CONFIRM        = False
+HOP_CONFIRM_S      = 0.7     # longest wait for the confirmation of one hop
+HOP_TRIES          = 3       # transmissions to the same neighbour
+HOP_AVOID_S        = 30.0    # time without new packets over a neighbour that did not answer
+
 RELAY_JITTER_MIN_S = 0.05
 RELAY_JITTER_MAX_S = 0.20
 ROUTE_JITTER_MIN_S = 0.02
@@ -562,6 +576,8 @@ class MeshNetwork:
         self._current_sf = LORA_SF
         self._last_neighbor_seen = now  # for isolation detection
         self._reconnect_scan_at = 0     # next scheduled re-scan (0 = none)
+        self._unconfirmed = {}          # {(src, mid): [packet, tries, due]}
+        self._avoid = {}                # {neighbour that did not answer: until}
 
     def notify(self, msg):
         if self.event_sink is not None: self.event_sink.notify(msg)
@@ -705,21 +721,22 @@ class MeshNetwork:
     def _next_hop_for(self, dst):
         dst = int(dst)
         nh = self.routes.next_hop(dst)
-        if nh is not None:
+        if nh is not None and nh not in self._avoid:
             return nh
-        if self.neighbors.has(dst):
+        if self.neighbors.has(dst) and dst not in self._avoid:
             nb = self.neighbors.get(dst)
             direct_rssi = nb["rssi"] if nb else -999
             # Weak direct link (< -80 dBm): try topology tracker for a better relay path.
             if direct_rssi < -80:
                 nh = self.topo_tracker.next_hop(self.node_id, dst,
-                                                self.neighbors.snapshot().keys())
+                                                self.neighbors.snapshot().keys(), self._avoid)
                 if nh is not None and nh != dst and self.neighbors.has(nh):
                     print("TOPO_ROUTE dst=N{0} via=N{1} (weak direct rssi={2})".format(
                         dst, nh, direct_rssi))
                     return nh
             return dst
-        nh = self.topo_tracker.next_hop(self.node_id, dst, self.neighbors.snapshot().keys())
+        nh = self.topo_tracker.next_hop(self.node_id, dst, self.neighbors.snapshot().keys(),
+                                        self._avoid)
         if nh is not None:
             if not self.neighbors.has(nh) and self.routes.next_hop(nh) is None:
                 print("TOPO_ROUTE stale nh=N{0} not reachable, discarding".format(nh))
@@ -745,6 +762,7 @@ class MeshNetwork:
             self.codec.encode_data(pkt.src, pkt.dst, pkt.next_hop,
                                    pkt.mid, pkt.ttl, pkt.payload),
             use_lbt=use_lbt)
+        self._await_confirmation(pkt)
         if ok:
             self.notify("MESH_TX:{0}|{1}|{2}|{3}|{4}|{5}".format(
                 pkt.src, pkt.dst, pkt.next_hop, pkt.mid, pkt.ttl, pkt.payload))
@@ -755,6 +773,40 @@ class MeshNetwork:
             log_event("TX_D", "N{0}{1}N{2} mid={3} '{4}'".format(
                 pkt.src, hop, pkt.dst, pkt.mid, pkt.payload))
         return ok
+
+    # ── confirmation of each hop ────────────────────────────────────────────
+
+    def _await_confirmation(self, pkt):
+        """Remember a unicast packet until the next node has confirmed it."""
+        if not HOP_CONFIRM or pkt.next_hop == 0: return
+        if len(self._unconfirmed) >= DTN_QUEUE_MAX:
+            del self._unconfirmed[next(iter(self._unconfirmed))]
+        self._unconfirmed[(pkt.src, pkt.mid)] = [pkt, 1, time.monotonic() + HOP_CONFIRM_S]
+
+    def _confirm(self, pkt):
+        self.radio.send("A:{0}:{1}".format(pkt.src, pkt.mid).encode("utf-8"))
+
+    def _repeat_unconfirmed(self, now):
+        for nh in [n for n, until in self._avoid.items() if now >= until]:
+            del self._avoid[nh]
+        for key, item in list(self._unconfirmed.items()):
+            pkt, tries, due = item
+            if now < due: continue
+            if tries >= HOP_TRIES:
+                # The neighbour does not answer: forget its routes and try another one.
+                self._avoid[pkt.next_hop] = now + HOP_AVOID_S
+                self.routes.expire(now, dead_neighbors=[pkt.next_hop])
+                other = self._next_hop_for(pkt.dst)
+                print("NO_CONFIRM N{0}, dst=N{1} now via N{2}".format(pkt.next_hop, pkt.dst, other))
+                if other is None:
+                    del self._unconfirmed[key]
+                    continue
+                pkt.next_hop = other
+                tries = 0
+            self.radio.send(self.codec.encode_data(
+                pkt.src, pkt.dst, pkt.next_hop, pkt.mid, pkt.ttl, pkt.payload), use_lbt=True)
+            self._unconfirmed[key] = [pkt, tries + 1,
+                                      time.monotonic() + HOP_CONFIRM_S + random.uniform(0.0, 0.2)]
 
     # ── topology / orientation ──────────────────────────────────────────────
 
@@ -950,6 +1002,8 @@ class MeshNetwork:
                 if self.send_topology_report():
                     self._last_topo_snapshot = self.neighbors.snapshot()
                     self._last_topo_sent = now
+        if self._unconfirmed or self._avoid:
+            self._repeat_unconfirmed(now)
         # Adaptive SF — periodic downgrade check
         if SF_AUTO_ENABLED and _cfg['sf_mode'] == "auto" and sf_check_down(self.neighbors._items, now):
             self._apply_sf_change(broadcast=True)
@@ -980,6 +1034,10 @@ class MeshNetwork:
     def poll_radio(self):
         raw = self.radio.poll()
         if raw is None: return
+        if HOP_CONFIRM and bytes(raw[:2]) == b"A:":
+            try: self._unconfirmed.pop(tuple(int(v) for v in bytes(raw[2:]).split(b":")), None)
+            except ValueError: pass
+            return
         try: pkt = self.codec.decode(raw)
         except Exception as e: print("decode err: {0}".format(e)); return
         if isinstance(pkt, HelloPacket):    self._on_hello(pkt)
@@ -1072,6 +1130,10 @@ class MeshNetwork:
                 use_lbt=True)
 
     def _on_data(self, pkt):
+        if HOP_CONFIRM:
+            waiting = self._unconfirmed.get((pkt.src, pkt.mid))
+            if waiting and pkt.ttl < waiting[0].ttl:
+                del self._unconfirmed[(pkt.src, pkt.mid)]  # the next node forwards it
         if pkt.src == self.node_id: return
         is_broadcast = pkt.dst == 0 or pkt.next_hop == 0
         is_for_me = pkt.dst == self.node_id or pkt.next_hop == self.node_id
@@ -1080,6 +1142,9 @@ class MeshNetwork:
         # pkt.src produces incorrect routes. Orientation packets (O:) handle fast
         # convergence for new nodes without this ambiguity.
         if not is_broadcast and not is_for_me: return
+        if HOP_CONFIRM and pkt.next_hop == self.node_id and (
+                pkt.dst == self.node_id or self.data_cache.seen((pkt.src, pkt.mid))):
+            self._confirm(pkt)
         if self.data_cache.seen((pkt.src, pkt.mid)): return
         self.data_cache.mark((pkt.src, pkt.mid))
         rssi = self.radio.rssi(); snr = self.radio.snr()
@@ -1219,6 +1284,8 @@ class MeshNetwork:
         time.sleep(random.uniform(RELAY_JITTER_MIN_S, RELAY_JITTER_MAX_S))
         ok = self.radio.send(self.codec.encode_data(
             pkt.src, pkt.dst, next_hop, pkt.mid, pkt.ttl - 1, pkt.payload), use_lbt=True)
+        self._await_confirmation(DataPacket(
+            pkt.src, pkt.dst, next_hop, pkt.mid, pkt.ttl - 1, pkt.payload))
         if ok:
             print("FWD D N{0}→N{1}→N{2} mid={3} ttl={4}".format(
                 pkt.src, next_hop, pkt.dst, pkt.mid, pkt.ttl - 1))
@@ -1239,7 +1306,8 @@ def _route_score(hops, rssi, rssi_per_hop=ROUTE_RSSI_PER_HOP):
     if rssi is None or int(rssi) <= -999:
         return int(hops) * int(rssi_per_hop) + 100
     rssi_clamped = max(-130, min(-30, int(rssi)))
-    return int(hops) * int(rssi_per_hop) - rssi_clamped
+    penalty = WEAK_LINK_PENALTY if LINK_MARGIN and rssi_clamped < WEAK_LINK_DBM else 0
+    return int(hops) * int(rssi_per_hop) - rssi_clamped + penalty
 
 def _is_control_payload(payload):
     return str(payload).startswith(CONTROL_PREFIXES)
@@ -1385,8 +1453,9 @@ class TopologyTracker:
                     result.append((key[0], key[1], rssi, snr))
         return result
 
-    def next_hop(self, src, dst, direct_neighbors):
-        """Return first hop from src to dst using fresh topology edges."""
+    def next_hop(self, src, dst, direct_neighbors, avoid=()):
+        """Return first hop from src to dst using fresh topology edges.
+        Neighbours in `avoid` are not used as the first hop."""
         src = int(src); dst = int(dst)
         if src == dst: return None
         graph = {}
@@ -1406,6 +1475,7 @@ class TopologyTracker:
             node, first_hop = queue.pop(0)
             for nbr in sorted(graph.get(node, [])):
                 if nbr in seen: continue
+                if node == src and nbr in avoid: continue
                 hop = nbr if node == src else first_hop
                 if nbr == dst:
                     return hop
