@@ -8,13 +8,15 @@ It has four tabs: **connect**, **mesh**, **serial**, and **control**.
 
 ## Opening it
 
-Double-click `dashboard/index.html`, or serve it locally:
+Serve the repository locally:
 
 ```bash
 python -m http.server 8000
 ```
 
-Then open `http://localhost:8000/dashboard/`. Chrome and Edge work. Safari and Firefox don't support the File System Access API used for flashing.
+Then open `http://localhost:8000/dashboard/` in Chrome or Edge. Safari and Firefox support neither Web Bluetooth nor the File System Access API used for flashing.
+
+With a double click on `dashboard/index.html`, everything works except flashing: the browser does not let a local file read the firmware.
 
 ---
 
@@ -25,7 +27,7 @@ This is where you pair with the nRF52840 gateway and flash firmware to your boar
 ### Pairing over BLE
 
 1. Power on the nRF52840.
-2. Click **Scan** and select your device from the list.
+2. Set the GROUP_ID, click **connect** and select `MESH_G<group>` from the list.
 3. The status dot turns green when connected, yellow when reconnecting.
 
 The dashboard auto-reconnects if the connection drops, with exponential backoff (1 → 2 → 5 → 10 → 15 s).
@@ -34,7 +36,7 @@ The dashboard auto-reconnects if the connection drops, with exponential backoff 
 
 Before flashing, set:
 
-- **GROUP_ID** — same number on every node in your network (1–255)
+- **GROUP_ID** — same number on every node in your network (1 to 30)
 - **NODE_ID** — unique per board, starting from 1
 - **Board type** — nRF52840 or ESP32-S3
 - **Role** — C (controller), R (relay), or E (endpoint)
@@ -42,7 +44,7 @@ Before flashing, set:
 Then:
 
 1. Plug in a board over USB. It mounts as `CIRCUITPY`.
-2. Click **Flash nRF** or **Flash ESP32** depending on which board is plugged in.
+2. Click **flash nrf52840** or **flash esp32_s3**. The button follows the board type.
 3. When prompted, select the `CIRCUITPY` drive.
 4. The board reboots and starts running.
 
@@ -50,11 +52,11 @@ The dashboard writes three files to the drive:
 
 - `code.py`
 - `mesh_core.py` (patched with your GROUP_ID, NODE_ID, role, and board profile)
-- `sx1262.py`
+- `sx1262.mpy` (`sx1262.py`, compiled to save memory)
 
 It remembers the drive handle so you don't have to pick it again next time. If the handle goes stale (e.g. you unplugged and replugged), the dashboard will ask you to re-select. You can also click the **✕** next to the drive name to forget it manually.
 
-The dashboard won't let you flash two nodes with the same ID — duplicate IDs break routing.
+The dashboard does not check whether an ID is already used. Two nodes with the same ID break the routing.
 
 ### Recommended setup
 
@@ -74,12 +76,11 @@ Live topology view. Nodes appear as they discover each other, which takes 10–3
 
 - **Gateway** (nRF52840) is pinned at the center.
 - Other nodes orbit by hop count.
-- Link color shows signal quality:
-  - Green: RSSI better than −70 dBm
-  - Orange: −70 to −90 dBm
-  - Red: below −90 dBm
-- Solid links are active. Dashed links are stale and fade out over 30 seconds.
-- A node with no active links turns grey and parks outside the rings, then disappears after 2.5 minutes.
+- Link color shows signal quality, computed from RSSI and SNR: green is strong, yellow medium, red weak.
+- Solid links are active. Dashed links are stale and fade out.
+- A node with no active links turns grey and parks outside the rings, then disappears.
+- How long this takes depends on the beacon mode, because quiet nodes report less often: a link is gone after 30 seconds
+  (active), 1 minute (normal) or 3 minutes (quiet), a node after 1, 2 or 5 minutes.
 
 Drag a node to pin it. Double-click to unpin.
 
@@ -97,7 +98,9 @@ SERVO:0
 SERVO:180
 ```
 
-You can also use `NEIGHBORS` and `ROUTES` to query any node's routing state over the mesh.
+`NEIGHBORS` and `ROUTES` work only for the board that is connected over USB, in the serial tab. Other nodes do not answer them.
+
+The buttons **quiet**, **normal** and **active** set the beacon mode of all nodes except the controller. A quiet node becomes active again when it hears the controller ([protocol](protocol.md)).
 
 ### Animated packets
 
@@ -107,7 +110,7 @@ Small particles animate along links when packets move through the mesh. This is 
 
 ## Control tab
 
-Waypoint planner for robot control. Grid map with compass rose showing current bearing. Click anywhere to add a waypoint. Drag to reorder the queue. The tab sends `FWD:` and `HEADING:` commands to the selected endpoint node, waits for ACK before advancing, and reverts the simulated rover position if a route fails. The full command-ACK-advance loop is visible in the control log.
+Waypoint planner for robot control. Grid map with compass rose showing current bearing. Click anywhere to add a waypoint. Drag a waypoint to move it. The tab sends the commands `H:` (heading), `V:` (speed) and `MOVE:` (distance) to the selected endpoint node, waits for ACK before advancing, and reverts the simulated rover position if a route fails. The full command-ACK-advance loop is visible in the control log.
 
 ---
 
@@ -133,7 +136,7 @@ NEIGHBORS        list neighbors
 ROUTES           list routes
 ```
 
-When you have multiple boards connected, each gets its own conversation pane. There's also a broadcast pane that shows traffic from all of them.
+One board can be connected at a time. Each node that sends a message gets its own conversation pane, and there is one for broadcasts.
 
 ### What healthy firmware output looks like
 
@@ -177,4 +180,4 @@ DEBUG:STATUS
 DEBUG:OFF
 ```
 
-When debug mode is on, the endpoint sends `P<timestamp>` to the target every 10 seconds. Watch for it in the mesh log or serial pane.
+When debug mode is on, the endpoint sends `DEBUG:PING:<number>` to the target every 10 seconds. Watch for it in the mesh log or serial pane.

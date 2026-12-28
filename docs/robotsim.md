@@ -71,6 +71,6 @@ RobotSim accepts both the raw command and the full `CTRL:...:ROV:<command>` enve
 
 ## Notes
 
-- RobotSim is purely visual. It doesn't talk to any radio, BLE, or serial port.
+- RobotSim has no radio of its own. To receive commands from the network, connect it to an endpoint over USB (Web Serial, Chrome or Edge).
 - The grid and rover position reset if you reload the page.
 - If a command is unrecognised, the simulator ignores it silently.
