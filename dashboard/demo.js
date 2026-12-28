@@ -12,7 +12,7 @@ const DEMO_STEP_MS = 100;
 
 /** Loads Python and the firmware, and returns an object with the methods of a Bluetooth device. */
 async function createDemoDevice() {
-    if (!('Suspending' in WebAssembly)) throw new Error('The demo needs Chrome or Edge, version 137 or newer.');
+    if (!('Suspending' in WebAssembly)) throw new Error('The demo needs a recent version of Chrome, Edge or Firefox.');
     if (location.protocol === 'file:') throw new Error('The demo needs a web server, for example: python -m http.server 8000');
     if (!window.loadPyodide) {
         await new Promise((done, failed) => {

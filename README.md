@@ -8,7 +8,7 @@ A multi-hop LoRa mesh network for wireless command and telemetry. A browser dash
 
 ![Mesh tab of the dashboard with a controller, four relays, an endpoint and a message log](docs/dashboard.webp)
 
-*The dashboard with the network of its [demo](https://erikonis.github.io/LoRA-Rover-Control-System/dashboard/), which runs the firmware of six nodes in the browser (Chrome or Edge).*
+*The dashboard with the network of its [demo](https://erikonis.github.io/LoRA-Rover-Control-System/dashboard/#demo), which runs the firmware of six nodes in the browser.*
 
 ```
 Browser ── BLE ── nRF52840 (gateway) ── LoRa ── ESP32 relay ── ESP32 endpoint ── Serial ── RobotSim
