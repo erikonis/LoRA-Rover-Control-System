@@ -3,6 +3,7 @@
 
     python experiments.py size       networks of 5 to 25 nodes, four ways to deliver
     python experiments.py failure    a relay on the path is switched off
+    python experiments.py key        cost of the protection with a key (NETWORK_KEY)
 """
 
 import json
@@ -24,6 +25,8 @@ SIZES = (5, 10, 15, 20, 25)
 NETWORKS = 10
 ROUTED = ("signal", "hops", "confirmed", "reliable", "calm")
 METHODS = ROUTED + ("flood", "plain flood")
+PROTECTED = "confirmed, key"
+KEY_SIZES = (5, 10, 15)
 
 
 def usable_network(count, number):
@@ -51,16 +54,23 @@ def configure(sim, method):
     calm           reliable, and an unstable network keeps the beacon intervals of a normal one
     flood          only the broadcast of the firmware, without hello packets and routes
     plain flood    the same, but every node repeats every packet once
+    confirmed, key confirmed, and every packet carries a counter and a tag
     """
+    protected = method == PROTECTED
     for node in sim.nodes.values():
         node.firmware.ROUTING_MODE = {"hops": 1}.get(method, 2)
-        node.firmware.HOP_CONFIRM = method in ("confirmed", "reliable", "calm")
+        node.firmware.HOP_CONFIRM = protected or method in ("confirmed", "reliable", "calm")
+        node.firmware.NETWORK_KEY = "key of the simulation" if protected else None
         node.firmware.LINK_MARGIN = method in ("reliable", "calm")
         if method == "calm":
             calm_beacons(node.firmware)
-        node.beacons = method in ROUTED
+        node.beacons = is_routed(method)
         if method == "plain flood":
             node.firmware._relay_probability = lambda rssi: 1.0
+
+
+def is_routed(method):
+    return method in ROUTED or method == PROTECTED
 
 
 def calm_beacons(firmware):
@@ -69,7 +79,7 @@ def calm_beacons(firmware):
 
 
 def send(mesh, destination, text, method):
-    if method in ROUTED:
+    if is_routed(method):
         mesh.send_data(destination, text, allow_dtn=False)
         return
     mesh.msg_id = (mesh.msg_id + 1) & 0xFF
@@ -182,15 +192,15 @@ def run_all(function, tasks, name):
     return results
 
 
-def print_size(results):
-    print("nodes  method        delivered  median delay   share of time sent, sum over all nodes")
-    for count in SIZES:
-        for method in METHODS:
+def print_size(results, sizes=SIZES, methods=METHODS):
+    print("nodes  method          delivered  median delay   share of time sent, sum over all nodes")
+    for count in sizes:
+        for method in methods:
             rows = [r for r in results if (r["nodes"], r["method"]) == (count, method)]
             delays = [m[1] for r in rows for m in r["messages"]]
             ok = [d for d in delays if d is not None]
             air = statistics.mean(sum(r["airtime"].values()) for r in rows)
-            print(f"{count:5}  {method:12}  {len(ok) / len(delays):8.0%}  "
+            print(f"{count:5}  {method:14}  {len(ok) / len(delays):8.0%}  "
                   f"{statistics.median(ok) * 1000 if ok else 0:9.0f} ms   {air:.0%}")
 
 
@@ -210,6 +220,10 @@ def main():
     if sys.argv[1] == "size":
         tasks = [(c, n, m) for c in reversed(SIZES) for n in range(NETWORKS) for m in METHODS]
         print_size(run_all(size_run, tasks, "size.json"))
+    elif sys.argv[1] == "key":
+        methods = ("confirmed", PROTECTED)
+        tasks = [(c, n, m) for c in reversed(KEY_SIZES) for n in range(NETWORKS) for m in methods]
+        print_size(run_all(size_run, tasks, "key.json"), KEY_SIZES, methods)
     else:
         tasks = [(12, n, m) for n in range(24) for m in ROUTED]
         print_failure(run_all(failure_run, tasks, "failure.json"))

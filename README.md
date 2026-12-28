@@ -72,6 +72,10 @@ python -m http.server 8000
 5. Click **Flash** and select the `CIRCUITPY` drive when prompted.
 6. The board reboots automatically.
 
+Without a key, everyone within range can send commands. To protect the network, put a file `settings.toml` with the
+line `MESH_KEY = "at least 16 characters"` on the drive of every board. See
+[Protection with a key](docs/protocol.md#protection-with-a-key-optional).
+
 Repeat for each board. Controller is always node 1. Relays and endpoints get IDs 2, 3, 4, etc.
 
 ### 3. Connect and send commands
@@ -129,8 +133,8 @@ pip install pytest greenlet
 python -m pytest tests
 ```
 
-They cover the packet format, the routing, the queue for lost routes, the confirmation of each hop, and the recovery of
-the radio driver after a failed transmission. `tests/test_simulation.py` runs the firmware of nine nodes in the
+They cover the packet format, the routing, the queue for lost routes, the confirmation of each hop, the protection with
+a key, and the recovery of the radio driver after a failed transmission. `tests/test_simulation.py` runs the firmware of nine nodes in the
 [simulator](simulation/README.md) and compares the result with the stored recording. GitHub Actions runs all tests
 after every push.
 

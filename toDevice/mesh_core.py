@@ -1,9 +1,16 @@
 # SPDX-License-Identifier: MIT
 # mesh_core.py — single-file mesh firmware library (flat root, no subdirectories)
 
+import hashlib
+import os
 import random
 import time
 import sys
+
+try:
+    import microcontroller          # CircuitPython only
+except ImportError:
+    microcontroller = None
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # CONFIG (from software/config.py)
@@ -147,6 +154,15 @@ TOPO_TX_OFFSET_S    = 2.0   # stagger topology after hello/route
 TOPO_CHANGE_RSSI_DB = 8     # RSSI change that triggers an immediate topology report
 TOPO_MIN_GAP_S      = 15    # minimum seconds between consecutive topology reports
 BOOT_DURATION       = 30    # seconds in BOOT before transitioning to ACTIVE
+# ── Protection of packets (follow-up, tested in simulation only) ──────────────
+# Without a key, packets are plain text, which is the firmware tested on the boards. The key is
+# one line in settings.toml on the drive of every board: MESH_KEY = "at least 16 characters"
+# It is never part of this file. All nodes of a network need the same key. See docs/protocol.md.
+NETWORK_KEY        = os.getenv("MESH_KEY")
+KEY_MIN_LENGTH     = 16
+TAG_BYTES          = 4
+COUNTER_BLOCK      = 4096    # packets between two writes to the permanent memory
+
 # Stable-period thresholds (each period = _last_mode_check interval ≈ 10s)
 ACTIVE_STABLE_CHECKS  = 2   # ~20s stable in ACTIVE → NORMAL
 NORMAL_STABLE_CHECKS  = 9   # ~90s stable in NORMAL → QUIET
@@ -464,15 +480,89 @@ class DtnQueue:
     def __len__(self): return len(self._items)
 
 # ═══════════════════════════════════════════════════════════════════════════════
+# PROTECTION OF PACKETS
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class PacketCounter:
+    """Numbers that never repeat, also not after a restart.
+
+    The permanent memory holds the first number that was not reserved yet. A restart continues
+    there, so a write is needed only once for each block of numbers.
+    """
+    MARK = b"MC1"
+
+    def __init__(self, memory=None):
+        self.memory = memory
+        self.next = self.reserved = 0
+        if memory is not None and bytes(memory[0:3]) == self.MARK:
+            self.next = self.reserved = int.from_bytes(bytes(memory[3:7]), "big")
+
+    def take(self):
+        if self.next >= self.reserved:
+            self.reserved = self.next + COUNTER_BLOCK
+            if self.memory is not None:
+                self.memory[0:7] = self.MARK + self.reserved.to_bytes(4, "big")
+        self.next += 1
+        return self.next
+
+
+class PacketGuard:
+    """Appends sender, counter and tag to a packet, and checks them on arrival.
+
+    The tag is the start of HMAC-SHA256 over the packet, the sender and the counter. The sender
+    is the node that transmits, which for a forwarded packet is not its origin.
+    """
+    TRAILER = 1 + 4 + TAG_BYTES
+
+    def __init__(self, key, node_id, memory=None):
+        key = key.encode("utf-8") if isinstance(key, str) else bytes(key)
+        if len(key) < KEY_MIN_LENGTH:
+            raise ValueError("MESH_KEY needs at least {0} characters".format(KEY_MIN_LENGTH))
+        if len(key) > 64: key = self._sha256(key)
+        key = key + bytes(64 - len(key))
+        self._inner = bytes(b ^ 0x36 for b in key)
+        self._outer = bytes(b ^ 0x5C for b in key)
+        self.node_id = int(node_id)
+        self.counter = PacketCounter(memory)
+        self.newest = {}            # {sender: highest counter that was accepted}
+
+    @staticmethod
+    def _sha256(data): return hashlib.new("sha256", data).digest()
+
+    def _tag(self, data):
+        return self._sha256(self._outer + self._sha256(self._inner + data))[:TAG_BYTES]
+
+    def seal(self, packet):
+        data = bytes(packet) + bytes([self.node_id]) + self.counter.take().to_bytes(4, "big")
+        return data + self._tag(data)
+
+    def open(self, data):
+        """The packet without its trailer, or None if it is forged, changed or repeated."""
+        data = bytes(data)
+        if len(data) <= self.TRAILER: return None
+        signed, tag = data[:-TAG_BYTES], data[-TAG_BYTES:]
+        difference = 0
+        for a, b in zip(self._tag(signed), tag): difference |= a ^ b
+        if difference: return None
+        sender, counter = signed[-5], int.from_bytes(signed[-4:], "big")
+        if sender == self.node_id or counter <= self.newest.get(sender, 0): return None
+        self.newest[sender] = counter
+        return signed[:-5]
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
 # RADIO ADAPTER (from software/network/radio_adapter.py)
 # ═══════════════════════════════════════════════════════════════════════════════
 
 class RadioAdapter:
-    def __init__(self, hardware): self.hardware = hardware
+    def __init__(self, hardware):
+        self.hardware = hardware
+        self.guard = None           # set by the mesh if the network has a key
 
     def send(self, packet_bytes, use_lbt=False):
         radio = self.hardware.lora
         if radio is None: return False
+        if self.guard is not None: packet_bytes = self.guard.seal(packet_bytes)
         try:
             if use_lbt and hasattr(radio, "send_lbt"):
                 ok = radio.send_lbt(packet_bytes, max_tries=3, base_backoff_ms=20)
@@ -520,7 +610,10 @@ class RadioAdapter:
                 if hasattr(radio, "recv_start"): radio.recv_start()
                 return None
             if hasattr(radio, "recv_start"): radio.recv_start()
-            return result[0]
+            if self.guard is None: return result[0]
+            packet = self.guard.open(result[0])
+            if packet is None: print("packet rejected")
+            return packet
         except Exception as e:
             print("radio rx err: {0}".format(e))
             try:
@@ -543,6 +636,9 @@ class RadioAdapter:
 class MeshNetwork:
     def __init__(self, node_id, radio, endpoint=None, event_sink=None, role='relay'):
         self.node_id = int(node_id); self.radio = radio
+        if NETWORK_KEY:
+            memory = microcontroller.nvm if microcontroller is not None else None
+            radio.guard = PacketGuard(NETWORK_KEY, self.node_id, memory)
         self.endpoint = endpoint; self.event_sink = event_sink
         self.role = role
         self.codec = PacketCodec()
