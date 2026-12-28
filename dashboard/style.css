@@ -916,6 +916,8 @@ body.resizing-y {
 }
 #demoBar[hidden] { display: none; }
 #demoBar span { margin-right: auto; }
+#demoBar i { font-style: normal; }
+@media (min-width: 641px) and (max-width: 1100px) { #demoBar i { display: none; } }  /* the bar has room for two lines */
 .with-demo .view-section { top: 92px; }
 #demoBtn { margin-bottom: 12px; }
 .monitor-box, #meshLog, .ack-log, .chat-area, .waypoint-list { font-family: var(--mono); }
