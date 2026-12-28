@@ -811,16 +811,18 @@ class MeshNetwork:
 
     # ── transmit ────────────────────────────────────────────────────────────
 
+    def _send_beacon(self, packet):
+        """Listen first, so that the beacon does not cover another packet. The check can report a busy channel
+        by mistake, and a node without beacons is lost for the others, so in the end it is sent anyway."""
+        return self.radio.send(packet, use_lbt=True) or self.radio.send(packet)
+
     def send_hello(self, role=None):
         r = role or "?"
         sf = getattr(self, '_current_sf', LORA_SF)
         # Piggyback neighbour RSSI list so every hello carries a mini topology report.
         nb = {nid: val for nid, val in self.neighbors.snapshot().items()
               if (val[0] if isinstance(val, tuple) else val) > -999}
-        packet = self.codec.encode_hello(self.node_id, r, sf, neighbors=nb)
-        # Listen first, so that the beacon does not cover another packet. The check can report a busy channel
-        # by mistake, and a node without beacons is lost for the others, so in the end it is sent anyway.
-        ok = self.radio.send(packet, use_lbt=True) or self.radio.send(packet)
+        ok = self._send_beacon(self.codec.encode_hello(self.node_id, r, sf, neighbors=nb))
         if ok:
             log_event("TX_H", "N{0}|{1}|SF{2}".format(self.node_id, r, sf))
         else:
@@ -829,7 +831,7 @@ class MeshNetwork:
 
     def send_route_ad(self):
         self.route_mid = (self.route_mid + 1) & 0xFF
-        ok = self.radio.send(self.codec.encode_route_ad(
+        ok = self._send_beacon(self.codec.encode_route_ad(
             self.node_id, self.node_id, self.route_mid, 0))
         if ok:
             print("TX R mid={0}".format(self.route_mid))
@@ -1794,9 +1796,9 @@ class GadgetEndpoint(BaseEndpoint):
         cmd = pending["cmd"]
         if ok:
             self._recent_ctrl[ctrl_id] = cmd
-            mesh.send_data(0, "ACK:CTRL:{0}".format(wrapped), allow_dtn=False)
+            mesh.send_data(pending["src"], "ACK:CTRL:{0}".format(wrapped), allow_dtn=False)
         else:
-            mesh.send_data(0, "ERROR:CTRL:{0}".format(wrapped), allow_dtn=False)
+            mesh.send_data(pending["src"], "ERROR:CTRL:{0}".format(wrapped), allow_dtn=False)
 
     def _handle_servo_local(self, mesh, payload):
         servo = self.capabilities.get("servo")

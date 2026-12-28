@@ -87,21 +87,22 @@ Networks count only if every method had a working path before the failure, which
 ### Stability
 
 Nodes that were switched on disappeared from the map of the dashboard, and messages were lost although a way existed.
-`stability.py` reproduces this with four small networks and two events, and compares the firmware before and after the repair:
+`stability.py` reproduces this with four small networks and three events, and compares the firmware before and after the repair:
 
 | Case | Measure | Before | After |
 |---|---|---|---|
 | Desk, 4 nodes | beacons lost at the controller | 36 % | 2 % |
-| | longest time without a beacon of a node | 190 s | 59 s |
-| Chain, 4 nodes | beacons lost | 19 % | 3 % |
+| | longest time without a beacon of a node | 190 s | 56 s |
+| Chain, 4 nodes | beacons lost | 19 % | 1 % |
 | Demo, 6 nodes | beacons lost | 44 % | 5 % |
-| | longest time without a beacon of a node | 260 s | 72 s |
-| Weak links, 5 nodes | beacons lost | 29 % | 4 % |
+| | longest time without a beacon of a node | 260 s | 55 s |
+| Weak links, 5 nodes | beacons lost | 29 % | 3 % |
 | | messages delivered | 93 % | 100 % |
 | Direct link breaks, a relay hears both | messages delivered in the next 4 minutes | 63 % | 100 % |
-| Node starts again | its next 12 messages delivered | 51 % | 100 % |
+| Node starts again | its next 12 messages delivered | 51 % | 99 % |
+| Commands to the rover | confirmed at the dashboard, one attempt for each | 96 % | 100 % |
 
-Five faults caused this:
+Six faults caused this:
 
 1. **Beacons at the same moment.** The nodes changed their beacon mode in the same second and then sent at equal intervals, so
    the same beacons covered each other every time. The intervals are now partly random, and a node listens first.
@@ -112,6 +113,8 @@ Five faults caused this:
 4. **New messages taken for old ones.** A node counts its messages from 1 after a restart, and the others remembered these
    numbers. They now also compare the content and forget a number after 60 s.
 5. **Short memory.** Reports of distant nodes expired after 30 s, the interval at which quiet nodes send them.
+6. **One confirmation for all.** The endpoint sent the last confirmation of a command to all nodes, which is neither confirmed
+   nor repeated. It now goes to the sender of the command.
 
 ### Cost of the protection
 
@@ -145,7 +148,7 @@ python simulation/experiments.py size       # about 15 minutes with three proces
 python simulation/experiments.py failure    # about 4 minutes
 python simulation/experiments.py key        # about 1 minute
 python simulation/record.py                 # recording for the demonstration on the website
-python simulation/stability.py                       # about 10 seconds
+python simulation/stability.py                       # about 15 seconds
 python simulation/stability.py folder/of/another/version   # the same cases with its firmware
 python tests/test_hop_confirm.py
 ```

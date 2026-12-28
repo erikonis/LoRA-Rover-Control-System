@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Measures whether nodes that are switched on stay visible and reachable. Takes about 10 seconds.
+"""Measures whether nodes that are switched on stay visible and reachable. Takes about 15 seconds.
 
     python stability.py [folder of another version of this repository]
 
@@ -117,6 +117,27 @@ def restart(seed):
     return commands(gateway, 3, 1, 12, 3) / 12
 
 
+def rover_commands(seed, count=20):
+    """Share of commands to the rover whose last confirmation reaches the dashboard, with one attempt for each.
+
+    The endpoint reports the command (SIM:CMD), the dashboard answers (SIM:ACK), and the endpoint confirms (ACK:CTRL).
+    """
+    gateway = Gateway({1: (0, 0), 2: (300, 0), 3: (600, 60), 4: (900, 0)}, {1: "C", 2: "R", 3: "R", 4: "E"}, seed)
+    gateway.run(60)
+    done = 0
+    for i in range(count):
+        gateway.receive("ble", f"SEND_NODE:4:CTRL:{i}:FWD:100")
+        answered = confirmed = False
+        for _ in range(100):
+            for port, text in gateway.run(0.1):
+                if port == "ble" and not answered and text.endswith(f"|SIM:CMD:{i}:FWD:100"):
+                    answered = True
+                    gateway.receive("ble", f"SEND_NODE:4:SIM:ACK:{i}")
+                confirmed |= port == "ble" and text.endswith(f"|ACK:CTRL:CTRL:{i}:FWD:100")
+        done += confirmed
+    return done / count
+
+
 def main():
     if len(sys.argv) > 1:
         import gateway
@@ -125,9 +146,10 @@ def main():
         found = steady(name, range(1, 6))
         print(f"{name:20} beacons lost {found['beacons lost']:4.0%}, longest silence {found['longest silence']:4.0f} s, "
               f"messages delivered {found['delivered']:4.0%}")
-    for name, case in (("link breaks", broken_link), ("node starts again", restart)):
+    for name, case in (("link breaks", broken_link), ("node starts again", restart),
+                       ("rover commands", rover_commands)):
         shares = [case(seed) for seed in range(1, 9)]
-        print(f"{name:20} messages delivered {sum(shares) / 8:4.0%}, worst case {min(shares):4.0%}")
+        print(f"{name:20} delivered {sum(shares) / 8:4.0%}, worst case {min(shares):4.0%}")
 
 
 if __name__ == "__main__":

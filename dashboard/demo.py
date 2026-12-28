@@ -42,9 +42,6 @@ class Trace:
         message = self.open.setdefault(key, {
             "from": int(source), "to": int(target), "text": payload, "start": self.sim.now, "last": 0, "heard": {},
             "hops": []})
-        # The answers of the rover are sent to all nodes, but they are meant for the controller.
-        if message["to"] == 0 and key[0] == ENDPOINT:
-            message["to"] = CONTROLLER
         message["last"] = packet.end
         self.packets[packet] = key, int(next_hop)
         if int(next_hop):

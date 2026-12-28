@@ -39,6 +39,14 @@ class StabilityTests(unittest.TestCase):
             with self.subTest(seed=seed):
                 self.assertEqual(stability.restart(seed), 1)
 
+    def test_rover_commands_are_confirmed(self):
+        """The last confirmation went to all nodes, so it was sent only once."""
+        import stability
+
+        for seed in (4, 7):
+            with self.subTest(seed=seed):
+                self.assertEqual(stability.rover_commands(seed), 1)
+
     def test_quiet_network_stays_quiet(self):
         """Every beacon of the controller woke all nodes from the QUIET mode."""
         from gateway import Gateway
