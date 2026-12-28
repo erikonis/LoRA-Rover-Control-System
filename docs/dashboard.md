@@ -30,8 +30,9 @@ the controller N1 looks like a board that is connected over Bluetooth. The endpo
 - **Switch off N4** (or N2) takes a relay away. The next command uses another way. The map shows the node for about
   three more minutes, because the firmware only then removes a node that gives no sign.
 
-The demo needs Chrome or Edge 137 or newer, a web server (not a double click on the file), and an internet connection for
-[Pyodide](https://pyodide.org) (about 10 MB, loaded only when the demo starts).
+The address `dashboard/#demo` starts it at once. The demo needs a recent browser (tested with Chrome 159 and Firefox 162),
+a web server (not a double click on the file), and an internet connection for [Pyodide](https://pyodide.org) (about 6 MB,
+loaded only when the demo starts).
 
 ---
 

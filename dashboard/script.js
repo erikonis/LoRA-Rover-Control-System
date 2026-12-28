@@ -3691,4 +3691,6 @@ document.addEventListener('DOMContentLoaded', () => {
     if (typeof initControlTab === 'function') initControlTab();
     const initialTab = (window.location.hash || '').replace('#', '');
     if (['home', 'mesh', 'serial', 'control'].includes(initialTab)) setTab(initialTab);
+    // The address dashboard/#demo starts the demo at once, for example inside another page.
+    if (initialTab === 'demo') startDemo();
 });

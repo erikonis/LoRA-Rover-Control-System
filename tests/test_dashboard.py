@@ -208,7 +208,9 @@ def test_demo_drives_the_rover_over_several_hops(browser, address):
         page.evaluate("async () => { await fetch(PYODIDE + 'pyodide.js', { method: 'HEAD' }); }")
     except playwright.Error:
         pytest.skip("no connection to the server of Pyodide")
-    page.click("#demoBtn")
+    # This address starts the demo without a click.
+    page.goto("about:blank")
+    page.goto(address + "#demo")
     page.wait_for_selector("#demoBar:not([hidden])", timeout=60000)
     page.click(".nav-btn:text('Rover')")
     page.wait_for_selector("#controlDstSelect option[value='6']", state="attached")
