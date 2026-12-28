@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>lora_mesh_dashboard</title>
+    <title>LoRa Mesh Dashboard</title>
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -12,46 +12,54 @@
     <!-- ── top bar ───────────────────────────────────────────────────────────── -->
     <header class="glass-bar">
         <div class="brand">
-            <span class="logo-icon">COMP4531</span>
-            <span class="brand-sep">/</span>
-            <span class="brand-name">lora_mesh_dashboard</span>
+            <span class="brand-name">LoRa Mesh Dashboard</span>
         </div>
         <nav class="segmented-control">
-            <button type="button" class="nav-btn active" onclick="setTab('home')">connect</button>
-            <button type="button" class="nav-btn" onclick="setTab('mesh')">mesh</button>
-            <button type="button" class="nav-btn" onclick="setTab('serial')">serial</button>
-            <button type="button" class="nav-btn" onclick="setTab('control')">control</button>
+            <button type="button" class="nav-btn active" onclick="setTab('home')">Connect</button>
+            <button type="button" class="nav-btn" onclick="setTab('mesh')">Mesh</button>
+            <button type="button" class="nav-btn" onclick="setTab('serial')">Serial</button>
+            <button type="button" class="nav-btn" onclick="setTab('control')">Rover</button>
         </nav>
     </header>
+
+    <!-- ── demo ──────────────────────────────────────────────────────────────── -->
+    <div id="demoBar" hidden>
+        <span>Demo: six simulated nodes run the firmware in this page. The rover is at N6.</span>
+        <button type="button" class="btn-secondary small" data-node="2" title="The packets take another way at once. The map removes the node after about three minutes without a sign of it." onclick="switchOffDemoNode(this)">Switch off N2</button>
+        <button type="button" class="btn-secondary small" data-node="4" title="The packets take another way at once. The map removes the node after about three minutes without a sign of it." onclick="switchOffDemoNode(this)">Switch off N4</button>
+        <button type="button" class="btn-secondary small" onclick="disconnect()">End the demo</button>
+    </div>
 
     <!-- ── connect ───────────────────────────────────────────────────────────── -->
     <section id="view-home" class="view-section active" style="justify-content:center;">
         <div class="card center-card">
 
-            <h1 class="card-title">connection_setup</h1>
-            <p class="card-sub">pair with your nRF52840 gateway over BLE</p>
+            <h1 class="card-title">Connect a gateway</h1>
+            <p class="card-sub">The nRF52840 board connects over Bluetooth, in Chrome or Edge.</p>
 
             <div class="field">
-                <label>group_id</label>
+                <label for="gid">Group ID</label>
                 <input type="number" id="gid" value="13" min="1" max="30" placeholder="1–30"
                        onkeydown="if(event.key==='Enter')event.preventDefault()">
             </div>
 
             <div class="action-row">
-                <button type="button" id="conBtn" class="btn-primary" onclick="connect()">connect</button>
-                <button type="button" id="disBtn" class="btn-danger" onclick="disconnect()" disabled>disconnect</button>
+                <button type="button" id="conBtn" class="btn-primary" onclick="connect()">Connect</button>
+                <button type="button" id="disBtn" class="btn-danger" onclick="disconnect()" disabled>Disconnect</button>
             </div>
+
+            <button type="button" id="demoBtn" class="btn-secondary" onclick="startDemo()">Try it without boards</button>
 
             <div class="status-line">
                 <div id="statusDot" class="dot"></div>
-                <span id="connStatus">disconnected</span>
+                <span id="connStatus">Not connected</span>
             </div>
 
-            <hr class="md-divider" data-label="flash_firmware">
+            <hr class="md-divider" data-label="Install the firmware">
 
             <div class="flash-section">
                 <div class="flash-node-row">
-                    <span class="flash-node-label">node_id</span>
+                    <span class="flash-node-label">Node ID</span>
                     <div class="variant-ctrl" id="nodeIdCtrl">
                         <button type="button" class="var-btn active" onclick="setFlashNodeId(1,this)">1</button>
                         <button type="button" class="var-btn" onclick="setFlashNodeId(2,this)">2</button>
@@ -63,43 +71,43 @@
                     </div>
                 </div>
                 <div class="flash-variant-row">
-                    <span class="flash-node-label">board</span>
+                    <span class="flash-node-label">Board</span>
                     <div class="variant-ctrl" id="boardCtrl">
-                        <button type="button" id="boardBtnNrf" class="var-btn active" onclick="setFlashBoard('nrf',this)">nrf52840</button>
-                        <button type="button" id="boardBtnEsp32" class="var-btn" onclick="setFlashBoard('esp32',this)">esp32_s3</button>
+                        <button type="button" id="boardBtnNrf" class="var-btn active" onclick="setFlashBoard('nrf',this)">nRF52840</button>
+                        <button type="button" id="boardBtnEsp32" class="var-btn" onclick="setFlashBoard('esp32',this)">ESP32-S3</button>
                     </div>
                 </div>
                 <div class="flash-variant-row">
-                    <span class="flash-node-label">role</span>
+                    <span class="flash-node-label">Role</span>
                     <div class="variant-ctrl" id="roleCtrl">
                     </div>
                 </div>
-                <p class="flash-hint" id="flashRoleHint" style="margin-bottom:8px;">// BLE gateway controller, recommended default for nRF52840</p>
+                <p class="flash-hint" id="flashRoleHint" style="margin-bottom:8px;">Controller with Bluetooth, the usual role of the nRF52840</p>
 
                 <div class="action-row" style="margin-bottom:8px;">
                     <button type="button" class="btn-flash" id="btnFlashSelected" onclick="flashSelectedDevice()">
                         <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" style="margin-right:5px">
                             <path d="M19.35 10.04A7.49 7.49 0 0 0 12 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 0 0 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM17 13l-5 5-5-5h3V9h4v4h3z"/>
                         </svg>
-                        <span id="btnFlashSelectedLabel">flash nrf52840</span>
+                        <span id="btnFlashSelectedLabel">Install on nRF52840</span>
                     </button>
                 </div>
                 <div class="flash-drives">
                     <div class="flash-drive-row">
-                        <span class="flash-drive-label">nrf_drive:</span>
+                        <span class="flash-drive-label">nRF52840 drive</span>
                         <span class="flash-drive-name" id="driveName-nrf">–</span>
                         <button type="button" class="btn-forget" id="forgetBtn-nrf" onclick="forgetDrive('nrf')" style="display:none">✕</button>
                     </div>
                     <div class="flash-drive-row">
-                        <span class="flash-drive-label">esp32_drive:</span>
+                        <span class="flash-drive-label">ESP32-S3 drive</span>
                         <span class="flash-drive-name" id="driveName-esp32">–</span>
                         <button type="button" class="btn-forget" id="forgetBtn-esp32" onclick="forgetDrive('esp32')" style="display:none">✕</button>
                     </div>
                 </div>
-                <p class="flash-hint">// first flash: pick CIRCUITPY drive once — auto after</p>
+                <p class="flash-hint">The first installation asks for the CIRCUITPY drive of the board.</p>
             </div>
 
-            <hr class="md-divider" data-label="monitor" style="margin-top:16px;">
+            <hr class="md-divider" data-label="Log" style="margin-top:16px;">
             <div id="monitorBox" class="monitor-box"></div>
         </div>
     </section>
@@ -109,19 +117,19 @@
         <div class="serial-shell">
             <!-- top bar -->
             <div class="serial-topbar">
-                <span class="card-header-title">esp32_serial_chat</span>
+                <span class="card-header-title">Board over USB</span>
                 <div style="display:flex;gap:8px;align-items:center;">
-                    <span id="serialTabBadge" class="badge">disconnected</span>
-                    <button type="button" id="serialTabConnBtn" class="btn-secondary small" onclick="serialTabToggle()">connect_usb</button>
+                    <span id="serialTabBadge" class="badge">Not connected</span>
+                    <button type="button" id="serialTabConnBtn" class="btn-secondary small" onclick="serialTabToggle()">Connect over USB</button>
                 </div>
             </div>
             <div class="serial-body">
                 <!-- left: conversation list -->
                 <aside class="serial-conv-sidebar resizable-x">
-                    <div class="serial-conv-header">conversations</div>
+                    <div class="serial-conv-header">Conversations</div>
                     <div id="serialConvList">
                         <div class="serial-conv-item active" data-convid="0" onclick="serialSelectConv(0)">
-                            <span class="conv-name">broadcast</span>
+                            <span class="conv-name">All nodes</span>
                             <span class="conv-badge" id="convBadge-0"></span>
                         </div>
                     </div>
@@ -129,20 +137,20 @@
                 <!-- right: chat + terminal -->
                 <div class="serial-chat-right">
                     <div class="serial-chat-titlebar">
-                        <span id="serialChatTitle">broadcast</span>
+                        <span id="serialChatTitle">All nodes</span>
                     </div>
                     <div id="serialChatWrap" class="serial-chat-wrap">
                         <!-- per-conversation chat areas injected here -->
                         <div id="serialChat-0" class="chat-area serial-chat-pane active-pane">
-                            <div class="chat-placeholder">// connect ESP32 via USB</div>
+                            <div class="chat-placeholder">Connect a board over USB to send and receive messages.</div>
                         </div>
                     </div>
                     <div class="chat-input-area">
-                        <input type="text" id="serialMsgInput" placeholder="message…"
+                        <input type="text" id="serialMsgInput" placeholder="Message"
                                onkeydown="if(event.key==='Enter') serialTabSend()">
-                        <button type="button" class="btn-send" onclick="serialTabSend()">send</button>
+                        <button type="button" class="btn-send" onclick="serialTabSend()">Send</button>
                     </div>
-                    <hr class="md-divider" data-label="raw_serial" style="margin:6px 0 4px;">
+                    <hr class="md-divider" data-label="Output of the board" style="margin:6px 0 4px;">
                     <div id="serialRawLog" class="monitor-box monitor-box-light resizable-y" style="height:150px;"></div>
                 </div>
             </div>
@@ -152,44 +160,44 @@
     <!-- ── mesh ──────────────────────────────────────────────────────────────── -->
     <section id="view-mesh" class="view-section">
         <aside class="glass-sidebar">
-            <h2 class="sidebar-title">mesh_network</h2>
-            <p class="sidebar-sub">SF7 · frozen · distance-vector routing</p>
+            <h2 class="sidebar-title">Mesh network</h2>
+            <p class="sidebar-sub">Distance-vector routing, spreading factor 7</p>
 
             <table class="stats-table" style="margin-bottom:16px;">
-                <tr><td>my_node</td><td id="meshMyNodeId">—</td></tr>
-                <tr><td>nodes_seen</td><td id="meshNodeCount">0</td></tr>
-                <tr><td>msg_count</td><td id="meshMsgCount">0</td></tr>
+                <tr><td>Gateway</td><td id="meshMyNodeId">—</td></tr>
+                <tr><td>Other nodes</td><td id="meshNodeCount">0</td></tr>
+                <tr><td>Messages</td><td id="meshMsgCount">0</td></tr>
             </table>
 
-            <hr class="md-divider" data-label="send" style="margin-bottom:12px;">
+            <hr class="md-divider" data-label="Send a message" style="margin-bottom:12px;">
 
             <div class="mesh-compose" style="margin-bottom:16px;">
                 <select id="meshDstSelect">
-                    <option value="0">broadcast</option>
+                    <option value="0">All nodes</option>
                 </select>
-                <input type="text" id="meshMsgInput" placeholder="message…"
+                <input type="text" id="meshMsgInput" placeholder="Message"
                        onkeydown="if(event.key==='Enter') sendMesh()">
-                <button type="button" class="btn-primary small" onclick="sendMesh()">↑</button>
+                <button type="button" class="btn-primary small" onclick="sendMesh()" aria-label="Send">↑</button>
             </div>
             <div class="mesh-send-row" style="margin-bottom:16px;">
-                <button type="button" id="btnDebugOn" class="btn-secondary small" onclick="sendEndpointDebug('ON')">debug_on</button>
-                <button type="button" id="btnDebugStatus" class="btn-secondary small" onclick="sendEndpointDebug('STATUS')">debug_status</button>
-                <button type="button" id="btnDebugOff" class="btn-secondary small" onclick="sendEndpointDebug('OFF')">debug_off</button>
+                <button type="button" id="btnDebugOn" class="btn-secondary small" onclick="sendEndpointDebug('ON')">Test pings on</button>
+                <button type="button" id="btnDebugStatus" class="btn-secondary small" onclick="sendEndpointDebug('STATUS')">Status</button>
+                <button type="button" id="btnDebugOff" class="btn-secondary small" onclick="sendEndpointDebug('OFF')">Off</button>
             </div>
             <div class="mesh-send-row" style="margin-bottom:16px;align-items:center;gap:6px;">
                 <button type="button" id="topoToggleBtn" class="btn-primary small"
-                        onclick="toggleTopoReporting()" style="background:var(--ok);">topo: on</button>
-                <input type="number" id="topoIntervalInput" placeholder="interval (s)"
+                        onclick="toggleTopoReporting()" style="background:var(--ok);">Topology: on</button>
+                <input type="number" id="topoIntervalInput" placeholder="Seconds" title="Seconds between two topology reports, 0 for automatic"
                        style="width:70px;font-size:11px;" min="0" value="0"
                        onkeydown="if(event.key==='Enter') setTopoInterval()">
-                <button type="button" class="btn-secondary small" onclick="setTopoInterval()">set</button>
+                <button type="button" class="btn-secondary small" onclick="setTopoInterval()">Set</button>
             </div>
             <div class="mesh-send-row" style="margin-bottom:16px;align-items:center;gap:6px;">
-                <span style="font-size:10px;color:var(--text-dim);">routing:</span>
+                <span style="font-size:10px;color:var(--text-dim);">Route by</span>
                 <button type="button" id="routingBtn1" class="btn-secondary small"
-                        onclick="setRoutingMode(1)" title="fewer hops wins">hop</button>
+                        onclick="setRoutingMode(1)" title="The way with fewer hops is used">Hops</button>
                 <button type="button" id="routingBtn2" class="btn-secondary small active-mode"
-                        onclick="setRoutingMode(2)" title="best link RSSI wins">rssi</button>
+                        onclick="setRoutingMode(2)" title="The way with the strongest links is used">Signal</button>
             </div>
             <div class="mesh-send-row" style="margin-bottom:16px;align-items:center;gap:6px;">
                 <span style="font-size:10px;color:var(--text-dim);">SF:</span>
@@ -197,22 +205,22 @@
                 <select id="sfSelect" onchange="setSfManual(this.value)" style="font-size:11px;width:60px;" disabled>
                     <option value="7" selected>SF7</option>
                 </select>
-                <span style="font-size:10px;color:var(--text-dim);margin-left:4px;">mode:</span>
-                <button type="button" class="btn-secondary small" onclick="_sendTopoCmd('MODE:QUIET')">quiet</button>
-                <button type="button" class="btn-secondary small" onclick="_sendTopoCmd('MODE:NORMAL')">normal</button>
-                <button type="button" class="btn-secondary small" onclick="_sendTopoCmd('MODE:ACTIVE')">active</button>
+                <span style="font-size:10px;color:var(--text-dim);margin-left:4px;">Beacons</span>
+                <button type="button" class="btn-secondary small" onclick="_sendTopoCmd('MODE:QUIET')">Quiet</button>
+                <button type="button" class="btn-secondary small" onclick="_sendTopoCmd('MODE:NORMAL')">Normal</button>
+                <button type="button" class="btn-secondary small" onclick="_sendTopoCmd('MODE:ACTIVE')">Active</button>
             </div>
 
-            <div class="mesh-section-label">discovered_nodes</div>
+            <div class="mesh-section-label">Nodes</div>
             <div id="meshNodeList" style="margin-bottom:16px; flex:1; min-height:0; overflow-y:auto;"></div>
 
-            <hr class="md-divider" data-label="esp32_serial" style="margin-bottom:12px;">
+            <hr class="md-divider" data-label="USB" style="margin-bottom:12px;">
 
-            <button type="button" class="btn-secondary small" id="serialBtn" onclick="serialTabToggle()" style="margin-bottom:8px;">connect_usb</button>
+            <button type="button" class="btn-secondary small" id="serialBtn" onclick="serialTabToggle()" style="margin-bottom:8px;">Connect over USB</button>
             <div class="mesh-send-row" id="serialSendRow" style="display:none;">
-                <input type="text" id="serialInput" placeholder="send via esp32…"
+                <input type="text" id="serialInput" placeholder="Message over USB"
                        onkeydown="if(event.key==='Enter') sendSerial()">
-                <button type="button" class="btn-primary small" onclick="sendSerial()">TX</button>
+                <button type="button" class="btn-primary small" onclick="sendSerial()">Send</button>
             </div>
         </aside>
 
@@ -230,13 +238,13 @@
         <div class="control-layout">
             <!-- left: compass + speed + send -->
             <aside class="control-sidebar">
-                <h2 class="sidebar-title">rover control</h2>
-                <p class="sidebar-sub" id="controlEndpointLabel">no endpoint selected</p>
+                <h2 class="sidebar-title">Rover</h2>
+                <p class="sidebar-sub" id="controlEndpointLabel">No endpoint selected</p>
 
                 <div class="field" style="margin-bottom:6px;">
-                    <label>target_endpoint</label>
+                    <label for="controlDstSelect">Endpoint</label>
                     <select id="controlDstSelect">
-                        <option value="0">-- select node --</option>
+                        <option value="0">Select a node</option>
                     </select>
                 </div>
 
@@ -268,47 +276,47 @@
 
                 <!-- Speed -->
                 <div class="field">
-                    <label>speed: <span id="speedValue">2.5</span></label>
+                    <label for="speedSlider">Speed: <span id="speedValue">2.5</span></label>
                     <input type="range" id="speedSlider" min="0.5" max="6.0" step="0.1" value="2.5" oninput="updateSpeedLabel()">
                 </div>
 
                 <!-- Direct command buttons -->
                 <div class="control-actions">
-                    <button type="button" class="btn-secondary small rover-send" onclick="sendTurnLeft()">turn L</button>
-                    <button type="button" class="btn-secondary small rover-send" onclick="sendTurnRight()">turn R</button>
-                    <button type="button" class="btn-danger small rover-send" onclick="sendRoverCmd('S')">stop</button>
+                    <button type="button" class="btn-secondary small rover-send" onclick="sendTurnLeft()">Turn left</button>
+                    <button type="button" class="btn-secondary small rover-send" onclick="sendTurnRight()">Turn right</button>
+                    <button type="button" class="btn-danger small rover-send" onclick="sendRoverCmd('S')">Stop</button>
                 </div>
                 <div class="control-actions" style="margin-top:4px;">
-                    <button type="button" class="btn-primary small rover-send" onclick="sendCurrentBearing()">send bearing</button>
-                    <button type="button" class="btn-primary small rover-send" onclick="sendCurrentSpeed()">send speed</button>
+                    <button type="button" class="btn-primary small rover-send" onclick="sendCurrentBearing()">Send heading</button>
+                    <button type="button" class="btn-primary small rover-send" onclick="sendCurrentSpeed()">Send speed</button>
                 </div>
                 <div class="field" style="margin-top:6px;">
-                    <label>retries / cancel</label>
+                    <label for="controlRetryCount">Attempts for each command</label>
                     <div style="display:flex;gap:4px;align-items:center;">
                         <input type="number" id="controlRetryCount" value="3" min="1" max="10" style="width:72px;">
-                        <button type="button" class="btn-secondary small" onclick="cancelControlSends()">cancel</button>
+                        <button type="button" class="btn-secondary small" onclick="cancelControlSends()">Cancel</button>
                     </div>
                 </div>
 
                 <!-- FWD / BACK with time or distance -->
                 <div class="field">
-                    <label>move forward</label>
+                    <label for="fwdAmount">Forward</label>
                     <div style="display:flex;gap:4px;">
                         <input type="number" id="fwdAmount" value="180" min="1" style="flex:1;">
                         <span class="control-unit-chip">px</span>
-                        <button type="button" class="btn-primary small rover-send" onclick="sendFwd()" style="background:var(--ok)">go</button>
+                        <button type="button" class="btn-primary small rover-send" onclick="sendFwd()" style="background:var(--ok)">Go</button>
                     </div>
                 </div>
                 <div class="field">
-                    <label>move backward</label>
+                    <label for="backAmount">Backward</label>
                     <div style="display:flex;gap:4px;">
                         <input type="number" id="backAmount" value="120" min="1" style="flex:1;">
                         <span class="control-unit-chip">px</span>
-                        <button type="button" class="btn-primary small rover-send" onclick="sendBack()">go</button>
+                        <button type="button" class="btn-primary small rover-send" onclick="sendBack()">Go</button>
                     </div>
                 </div>
                 <div class="control-actions">
-                    <button type="button" class="btn-secondary small" onclick="resetControlSim()">reset sim</button>
+                    <button type="button" class="btn-secondary small" onclick="resetControlSim()">Reset the map</button>
                 </div>
             </aside>
 
@@ -317,25 +325,25 @@
                 <div class="control-map-wrap">
                     <canvas id="controlMap" width="780" height="560"></canvas>
                     <div class="map-overlay" id="mapOverlay">
-                        <span>select an endpoint to begin</span>
+                        <span>Select an endpoint to begin</span>
                     </div>
                 </div>
                 <div class="resize-handle resize-handle-y control-resize-handle" id="controlWaypointResizeHandle"></div>
                 <div class="control-footer-panel" id="waypointPanel">
                     <div class="waypoint-bar">
-                        <button type="button" class="btn-secondary small" id="btnToggleWaypoints" onclick="toggleWaypoints()">waypoints ▾</button>
-                        <button type="button" class="btn-secondary small" onclick="addWaypoint()">+ add</button>
-                        <button type="button" class="btn-secondary small" onclick="clearWaypoints()">clear</button>
+                        <button type="button" class="btn-secondary small" id="btnToggleWaypoints" onclick="toggleWaypoints()">Waypoints ▾</button>
+                        <button type="button" class="btn-secondary small" onclick="addWaypoint()">Add</button>
+                        <button type="button" class="btn-secondary small" onclick="clearWaypoints()">Clear</button>
                         <span style="flex:1;"></span>
-                        <button type="button" class="btn-primary small rover-send" id="btnSendNext" onclick="sendNextWaypoint()">send next</button>
-                        <button type="button" class="btn-primary small rover-send" id="btnSendAll" onclick="sendAllWaypoints()">send all</button>
+                        <button type="button" class="btn-primary small rover-send" id="btnSendNext" onclick="sendNextWaypoint()">Send next</button>
+                        <button type="button" class="btn-primary small rover-send" id="btnSendAll" onclick="sendAllWaypoints()">Send all</button>
                     </div>
                     <div id="waypointList" class="waypoint-list"></div>
                 </div>
                 <div class="resize-handle resize-handle-y control-resize-handle" id="controlAckResizeHandle"></div>
                 <div class="control-footer-panel" id="ackPanel">
                     <div class="waypoint-bar">
-                        <button type="button" class="btn-secondary small" id="btnToggleAckLog" onclick="toggleAckLog()">control log ▾</button>
+                        <button type="button" class="btn-secondary small" id="btnToggleAckLog" onclick="toggleAckLog()">Commands ▾</button>
                     </div>
                     <div id="ackLog" class="ack-log"></div>
                 </div>
@@ -346,6 +354,7 @@
 </div>
 
 <script src="https://d3js.org/d3.v7.min.js"></script>
+<script src="demo.js"></script>
 <script src="script.js"></script>
 </body>
 </html>

@@ -6,9 +6,9 @@ A multi-hop LoRa mesh network for wireless command and telemetry. A browser dash
 
 [Project page](https://erikonis.github.io/projects/lora-mesh/) with recorded runs of the simulated network.
 
-![Mesh tab of the dashboard with a controller, seven relays, two endpoints and a message log](docs/dashboard.webp)
+![Mesh tab of the dashboard with a controller, four relays, an endpoint and a message log](docs/dashboard.webp)
 
-*The mesh tab of the dashboard with ten nodes: one controller (N1), seven relays, and two endpoints (N9 and N10).*
+*The dashboard with the network of its [demo](https://erikonis.github.io/LoRA-Rover-Control-System/dashboard/), which runs the firmware of six nodes in the browser (Chrome or Edge).*
 
 ```
 Browser ── BLE ── nRF52840 (gateway) ── LoRa ── ESP32 relay ── ESP32 endpoint ── Serial ── RobotSim
@@ -59,10 +59,13 @@ python -m http.server 8000
 A double click on `dashboard/index.html` also works, except for flashing: the browser does not let a local file read the
 firmware. Safari and Firefox support neither Web Bluetooth nor the access to the drive of a board.
 
+**No boards at hand?** Click **Try it without boards**. Six simulated nodes then run the firmware in the page, and the
+rover can be driven over several hops ([details](docs/dashboard.md#demo-without-boards)).
+
 ### 2. Flash your nodes
 
 1. Plug in a board over USB. It mounts as `CIRCUITPY`.
-2. In the **connect** tab, set `GROUP_ID` (same on all nodes, it also sets the [frequency](#radio-frequency)).
+2. In the **Connect** tab, set `GROUP_ID` (same on all nodes, it also sets the [frequency](#radio-frequency)).
 3. Set `NODE_ID` (unique per board, starting from 1).
 4. Pick the board type and role:
    - nRF52840 with role `C` (controller/gateway)
@@ -80,8 +83,8 @@ Repeat for each board. Controller is always node 1. Relays and endpoints get IDs
 ### 3. Connect and send commands
 
 1. Power on all boards.
-2. In the **connect** tab, click **connect** and pair with the nRF52840.
-3. Switch to the **mesh** tab. Nodes appear as they discover each other (10 to 30 s).
+2. In the **Connect** tab, click **Connect** and pair with the nRF52840.
+3. Switch to the **Mesh** tab. Nodes appear as they discover each other (10 to 30 s).
 4. Open the **RobotSim** (`RobotSim/index.html`), connect to the endpoint over Web Serial.
 5. Pick a destination node in the mesh tab and send a command:
    - `CAPS?`: ask the endpoint what it supports
@@ -106,7 +109,7 @@ toDevice/
     gateway/       BLE GATT server for browser communication
   hardware/        Board pin definitions and radio setup
 
-dashboard/         Browser control panel (connect, mesh view, serial, control)
+dashboard/         Browser control panel (connect, mesh view, serial, rover) and its demo
 RobotSim/          Browser rover simulator (receives commands via Web Serial)
 simulation/        Runs the firmware of up to 25 nodes on a computer, with results
 tests/             Tests of the firmware without boards
@@ -144,7 +147,7 @@ them. GitHub Actions runs all tests after every push.
 
 ## Node serial commands
 
-When connected via USB serial (or the dashboard **serial** tab):
+When connected via USB serial (or the dashboard **Serial** tab):
 
 ```
 INFO             print node ID, role, SF, board

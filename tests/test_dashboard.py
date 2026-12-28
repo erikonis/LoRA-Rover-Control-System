@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.join(ROOT, "simulation"))
 
 pytest.importorskip("greenlet")
 playwright = pytest.importorskip("playwright.sync_api")
-from network import Simulation  # noqa: E402
+from gateway import Gateway  # noqa: E402
 
 POSITIONS = {1: (0, 0), 2: (300, 0), 3: (600, 60), 4: (900, 0)}
 ROLES = {1: "C", 2: "R", 3: "R", 4: "E"}
@@ -53,48 +53,19 @@ window.receive = ([port, text]) => {
 """
 
 
-class Board:
-    """The simulated network. The controller also has the command functions of toDevice/code.py."""
+class Board(Gateway):
+    """The simulated network, connected to the page."""
 
     def __init__(self, page):
-        self.page, self.queue, self.output = page, [], {n: [] for n in ROLES}
-        self.sim = Simulation(POSITIONS, ROLES, seed=3, boot_spread_s=1, on_output=self.on_output)
-        for node in self.sim.nodes.values():  # the chip reports whole dBm
-            node.radio.getRSSI = lambda radio=node.radio: int(radio._last_rssi)
-        self.controller = self.sim.nodes[1]
-        firmware = self.controller.firmware
-        with open(os.path.join(ROOT, "toDevice", "code.py"), encoding="utf-8") as f:
-            tree = ast.parse(f.read())
-        tree.body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name != "main"]
-        self.code = {name: getattr(firmware, name) for name in
-                     ("CONTROL_PREFIXES", "FREQ_BASE_MHZ", "FREQ_STEP_MHZ", "GROUP_ID")}
-        self.code.update(ROLE="C", BOARD_PROFILE="nrf52840_sx1262", ALLOW_EXTERNAL_COMMANDS=True, NODE_ID=1,
-                         print=self.controller.output)
-        exec(compile(tree, "code.py", "exec"), self.code)
-        self.sim.run_until(3)
-        self.limit = firmware.BLE_NOTIFY_MAX_LEN
-        self.controller.mesh.event_sink = self
-
-    def notify(self, message):
-        self.queue.append(["ble", str(message).encode()[:self.limit].decode("utf-8", "ignore")])
-
-    def on_output(self, node, text):
-        self.output[node].append(text)
-        if node == 1:
-            self.queue.append(["usb", text])
+        super().__init__(POSITIONS, ROLES, seed=3)
+        self.page = page
 
     def run(self, seconds):
         """Let the network run, and carry the messages between the controller and the page."""
         for _ in range(int(seconds * 2)):
             for port, text in self.page.evaluate("window.sent.splice(0)"):
-                for line in filter(None, text.replace("\0", "").split("\n")):
-                    if port == "ble":
-                        self.controller.call(lambda mesh, c=line: self.code["handle_command"](c, mesh))
-                    else:
-                        self.controller.call(lambda mesh, c=line: self.code["handle_local_command"](c, mesh, None))
-            self.sim.run_until(self.sim.now + 0.5)
-            messages, self.queue = self.queue, []
-            self.page.evaluate("messages => messages.forEach(window.receive)", messages)
+                self.receive(port, text)
+            self.page.evaluate("messages => messages.forEach(window.receive)", super().run(0.5))
 
     def heard(self, node, text):
         return any(text in line for line in self.output[node])
@@ -139,10 +110,10 @@ def dashboard(request, browser, address):
     if page.port == "ble":
         page.click("#conBtn")
         page.wait_for_function("document.getElementById('connStatus').innerText.includes('onnected!')"
-                               " || document.getElementById('connStatus').innerText === 'connected'")
-        page.board.controller.call(page.board.code["announce_node"])
+                               " || document.getElementById('connStatus').innerText === 'Connected'")
+        page.board.announce()
     else:
-        page.click("text=serial")
+        page.click(".nav-btn:text('Serial')")
         page.click("#serialTabConnBtn")
         page.wait_for_function("window.sent.length > 0")  # asks for INFO
     page.board.run(60)
@@ -156,13 +127,13 @@ def log_of(page):
 
 
 def test_shows_the_nodes(dashboard):
-    dashboard.click(".nav-btn:text('mesh')")
+    dashboard.click(".nav-btn:text('Mesh')")
     assert dashboard.inner_text("#meshMyNodeId") == "N1"
     assert dashboard.inner_text("#meshNodeCount") == "3"
 
 
 def test_command_reaches_the_endpoint_and_is_answered(dashboard):
-    dashboard.click(".nav-btn:text('mesh')")
+    dashboard.click(".nav-btn:text('Mesh')")
     dashboard.select_option("#meshDstSelect", "4")
     dashboard.fill("#meshMsgInput", "PING")
     dashboard.press("#meshMsgInput", "Enter")
@@ -171,19 +142,19 @@ def test_command_reaches_the_endpoint_and_is_answered(dashboard):
 
 
 @pytest.mark.parametrize("button, printed", [
-    ("topo: on", "TOPO: reporting OFF"), ("hop", "ROUTING: mode=1"), ("quiet", "→QUIET")])
+    ("Topology: on", "TOPO: reporting OFF"), ("Hops", "ROUTING: mode=1"), ("Quiet", "→QUIET")])
 def test_buttons_change_the_nodes(dashboard, button, printed):
-    dashboard.click(".nav-btn:text('mesh')")
+    dashboard.click(".nav-btn:text('Mesh')")
     dashboard.click(f"button:text-is('{button}')")
     dashboard.board.run(10)
     for node in (2, 3, 4):
         assert dashboard.board.heard(node, printed), node
-    if button == "hop":
+    if button == "Hops":
         assert dashboard.board.heard(1, printed)
 
 
 def test_rover_moves_once(dashboard):
-    dashboard.click(".nav-btn:text('control')")
+    dashboard.click(".nav-btn:text('Rover')")
     dashboard.wait_for_timeout(200)
     dashboard.select_option("#controlDstSelect", "4")
     before = dashboard.evaluate("_ctlRoverY")
@@ -214,7 +185,7 @@ def test_flash_tool_sets_the_firmware(browser, address):
 
 
 def test_text_from_the_radio_runs_no_script(dashboard):
-    dashboard.click(".nav-btn:text('mesh')")
+    dashboard.click(".nav-btn:text('Mesh')")
     endpoint = dashboard.board.sim.nodes[4]
     endpoint.call(lambda mesh: mesh.send_data(1, "<img src=x onerror=attacked=1>"))
     dashboard.board.run(5)
@@ -223,3 +194,32 @@ def test_text_from_the_radio_runs_no_script(dashboard):
     dashboard.wait_for_timeout(300)
     assert "<img src=x" in log_of(dashboard)
     assert dashboard.evaluate("typeof attacked") == "undefined"
+
+
+def test_demo_drives_the_rover_over_several_hops(browser, address):
+    """The firmware runs in the page itself, with Python from a public server."""
+    page = browser.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(address)
+    if not page.evaluate("'Suspending' in WebAssembly"):
+        pytest.skip("this browser cannot suspend WebAssembly")
+    try:
+        page.evaluate("async () => { await fetch(PYODIDE + 'pyodide.js', { method: 'HEAD' }); }")
+    except playwright.Error:
+        pytest.skip("no connection to the server of Pyodide")
+    page.click("#demoBtn")
+    page.wait_for_selector("#demoBar:not([hidden])", timeout=60000)
+    page.click(".nav-btn:text('Rover')")
+    page.wait_for_selector("#controlDstSelect option[value='6']", state="attached")
+    assert page.evaluate("meshNodes.get(6).hops") > 1
+    page.click("[data-node='4']")
+    page.select_option("#controlDstSelect", "6")
+    before = page.evaluate("_ctlRoverY")
+    page.fill("#fwdAmount", "100")
+    page.click("button[onclick='sendFwd()']")
+    page.wait_for_function("y => Math.abs(_ctlRoverY - y) === 100", arg=before, timeout=30000)
+    page.click("text=End the demo")
+    assert page.is_hidden("#demoBar")
+    assert errors == []
+    page.close()

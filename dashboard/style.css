@@ -1,5 +1,5 @@
 /* ── fonts ──────────────────────────────────────────────────────────────────── */
-@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,300;0,400;0,700;0,800;1,300&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&display=swap');
 
 /* ── design tokens ──────────────────────────────────────────────────────────── */
 :root {
@@ -19,7 +19,8 @@
     --accent:      #0969DA;   /* solid fill: primary action only */
     --r:           6px;
     --r-sm:        3px;
-    --font:        'JetBrains Mono', 'Courier New', monospace;
+    --font:        system-ui, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+    --mono:        'JetBrains Mono', 'Courier New', monospace;
 }
 
 /* ── reset ──────────────────────────────────────────────────────────────────── */
@@ -105,7 +106,7 @@ body {
     margin: 0 0 2px; line-height: 1.2;
 }
 .card-sub {
-    font-size: 12px; font-weight: 300; font-style: italic;
+    font-size: 12px; font-weight: 400;
     color: var(--text-dim); margin: 0 0 20px;
 }
 
@@ -369,7 +370,7 @@ input:focus {
     margin: 0 0 4px;
 }
 .sidebar-sub {
-    font-size: 11px; font-weight: 300; font-style: italic;
+    font-size: 11px; font-weight: 400;
     color: var(--text-dim); margin: 0 0 16px;
 }
 
@@ -387,9 +388,9 @@ input:focus {
 .mesh-compose {
     display: flex; gap: 6px; align-items: center;
 }
-.mesh-compose input { flex: 1; font-size: 12px; min-width: 0; }
+.mesh-compose input { flex: 1 1 0; font-size: 12px; min-width: 0; }
 #meshDstSelect {
-    flex: 0 0 auto; font-family: var(--font); font-size: 12px;
+    flex: 0 0 84px; width: 84px; font-family: var(--font); font-size: 12px;
     padding: 7px 6px; border: 1px solid var(--border);
     border-radius: var(--r-sm); background: var(--surface);
     color: var(--text); cursor: pointer; outline: none;
@@ -847,3 +848,38 @@ body.resizing-y {
 .ack-log .ack-ok  { color: var(--ok); }
 .ack-log .ack-err { color: var(--err); }
 .ack-log .ack-pending { color: var(--warn); }
+
+/* ── demo, and data in a fixed width ────────────────────────────────────────── */
+#demoBar {
+    position: fixed; top: 48px; left: 0; right: 0; height: 44px; z-index: 90;
+    display: flex; align-items: center; gap: 8px; padding: 0 24px;
+    background: var(--warn-bg); border-bottom: 1px solid var(--border);
+}
+#demoBar[hidden] { display: none; }
+#demoBar span { margin-right: auto; }
+.with-demo .view-section { top: 92px; }
+#demoBtn { margin-bottom: 12px; }
+.monitor-box, #meshLog, .ack-log, .chat-area, .waypoint-list { font-family: var(--mono); }
+.segmented-control { flex: none; }
+.brand { min-width: 0; white-space: nowrap; overflow: hidden; }
+#topoIntervalInput { flex: 1 1 0; min-width: 0; }
+@media (max-width: 640px) {
+    /* The parts of a page are below each other, and the page scrolls. */
+    #demoBar { height: auto; flex-wrap: wrap; padding: 8px 12px; }
+    #demoBar span { flex-basis: 100%; }
+    .with-demo .view-section { top: 148px; }
+    .view-section.active { overflow-y: auto; }
+    #view-mesh.active { display: block; }
+    #view-mesh .glass-sidebar { width: 100% !important; height: auto; border-right: 0; }
+    #view-mesh .mesh-main { height: 100%; }
+    #sidebarResizeHandle { display: none; }
+    .control-layout { display: block; height: auto; }
+    .control-sidebar { width: 100%; height: auto; border-right: 0; }
+    .control-map-wrap { justify-content: flex-start; }
+    .serial-conv-sidebar { width: 96px; min-width: 0; }
+    .center-card { margin-top: 0; border: 0; }
+    .glass-bar { padding: 0 12px; }
+    .brand { display: none; }
+    .segmented-control { width: 100%; }
+    .nav-btn { flex: 1; padding: 5px 4px; }
+}
