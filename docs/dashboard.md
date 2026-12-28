@@ -2,7 +2,7 @@
 
 The dashboard is a browser app at `dashboard/index.html`. No server, no npm, no build step. Open it in Chrome or Edge.
 
-It has four tabs: **connect**, **mesh**, **serial**, and **control**.
+It has four tabs: **Connect**, **Mesh**, **Serial**, and **Rover**.
 
 ---
 
@@ -20,6 +20,21 @@ With a double click on `dashboard/index.html`, everything works except flashing:
 
 ---
 
+## Demo without boards
+
+**Try it without boards** on the Connect tab starts six simulated nodes in the page. They run the unchanged files of
+`toDevice/` in Python for the browser, on the simulated radio channel of `simulation/`, in real time. For the dashboard,
+the controller N1 looks like a board that is connected over Bluetooth. The endpoint N6 is several hops away.
+
+- Select N6 on the Rover tab and drive. Every command passes over the relays, and every answer comes back.
+- **Switch off N4** (or N2) takes a relay away. The next command uses another way. The map shows the node for about
+  three more minutes, because the firmware only then removes a node that gives no sign.
+
+The demo needs Chrome or Edge 137 or newer, a web server (not a double click on the file), and an internet connection for
+[Pyodide](https://pyodide.org) (about 10 MB, loaded only when the demo starts).
+
+---
+
 ## Connect tab
 
 This is where you pair with the nRF52840 gateway and flash firmware to your boards.
@@ -27,7 +42,7 @@ This is where you pair with the nRF52840 gateway and flash firmware to your boar
 ### Pairing over BLE
 
 1. Power on the nRF52840.
-2. Set the GROUP_ID, click **connect** and select `MESH_G<group>` from the list.
+2. Set the GROUP_ID, click **Connect** and select `MESH_G<group>` from the list.
 3. The status dot turns green when connected, yellow when reconnecting.
 
 The dashboard auto-reconnects if the connection drops, with exponential backoff (1 → 2 → 5 → 10 → 15 s).
@@ -44,7 +59,7 @@ Before flashing, set:
 Then:
 
 1. Plug in a board over USB. It mounts as `CIRCUITPY`.
-2. Click **flash nrf52840** or **flash esp32_s3**. The button follows the board type.
+2. Click **Install on nRF52840** or **Install on ESP32-S3**. The button follows the board type.
 3. When prompted, select the `CIRCUITPY` drive.
 4. The board reboots and starts running.
 
@@ -75,8 +90,8 @@ Live topology view. Nodes appear as they discover each other, which takes 10–3
 ### Reading the graph
 
 - **Gateway** (nRF52840) is pinned at the center.
-- Other nodes orbit by hop count.
-- Link color shows signal quality, computed from RSSI and SNR: green is strong, yellow medium, red weak.
+- The number below a node is the count of hops on the shortest way over the live links.
+- Link color shows signal quality, the reserve before spreading factor 7 cannot be read any more: green from 12 dB, yellow from 6 dB, red below.
 - Solid links are active. Dashed links are stale and fade out.
 - A node with no active links turns grey and parks outside the rings, then disappears.
 - How long this takes depends on the beacon mode, because quiet nodes report less often: a link is gone after 30 seconds
@@ -86,7 +101,7 @@ Drag a node to pin it. Double-click to unpin.
 
 ### Sending commands
 
-Pick a destination in the sidebar (or choose "broadcast") and type your command. Hit Enter or click Send.
+Pick a destination in the sidebar (or choose "All nodes") and type your command. Hit Enter or click Send.
 
 Useful commands to try:
 
@@ -98,9 +113,9 @@ SERVO:0
 SERVO:180
 ```
 
-`NEIGHBORS` and `ROUTES` work only for the board that is connected over USB, in the serial tab. Other nodes do not answer them.
+`NEIGHBORS` and `ROUTES` work only for the board that is connected over USB, on the Serial tab. Other nodes do not answer them.
 
-The buttons **quiet**, **normal** and **active** set the beacon mode of all nodes except the controller. A quiet node becomes active again when it hears the controller ([protocol](protocol.md)).
+The buttons **Quiet**, **Normal** and **Active** set the beacon mode of all nodes except the controller. A quiet node becomes active again when it hears the controller ([protocol](protocol.md)).
 
 ### Animated packets
 
@@ -108,9 +123,12 @@ Small particles animate along links when packets move through the mesh. This is 
 
 ---
 
-## Control tab
+## Rover tab
 
-Waypoint planner for robot control. Grid map with compass rose showing current bearing. Click anywhere to add a waypoint. Drag a waypoint to move it. The tab sends the commands `H:` (heading), `V:` (speed) and `MOVE:` (distance) to the selected endpoint node, waits for ACK before advancing, and reverts the simulated rover position if a route fails. The full command-ACK-advance loop is visible in the control log.
+Select the endpoint first. The gateway knows the role only of nodes that it hears itself. Nodes further away are listed
+with "role not known yet", until they answer a first command.
+
+Waypoint planner for robot control. Grid map with compass rose showing current bearing. Click anywhere to add a waypoint. Drag a waypoint to move it. The tab sends the commands `H:` (heading), `V:` (speed) and `MOVE:` (distance) to the selected endpoint node, waits for ACK before advancing, and reverts the simulated rover position if a route fails. The full command-ACK-advance loop is visible under **Commands**.
 
 ---
 
@@ -121,7 +139,7 @@ Direct USB serial connection to any board, useful for debugging.
 ### Connecting
 
 1. Plug in a board.
-2. Click **Connect** in the serial tab and select the serial port.
+2. Click **Connect over USB** on the Serial tab and select the serial port.
 3. The tab shows raw firmware output.
 
 ### Sending commands

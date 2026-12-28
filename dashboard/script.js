@@ -90,13 +90,13 @@ function _setConnectedUI(state) {
     const conBtn = document.getElementById('conBtn');
     const disBtn = document.getElementById('disBtn');
     if (state === 'ok') {
-        dot.className = 'dot ok'; status.innerText = 'connected';
+        dot.className = 'dot ok'; status.innerText = 'Connected';
         conBtn.disabled = true;  disBtn.disabled = false;
     } else if (state === 'warn') {
-        dot.className = 'dot warn'; status.innerText = `reconnecting… (${_reconnectAttempts})`;
+        dot.className = 'dot warn'; status.innerText = `Connecting again (attempt ${_reconnectAttempts})`;
         conBtn.disabled = true;  disBtn.disabled = false;
     } else {
-        dot.className = 'dot'; status.innerText = 'disconnected';
+        dot.className = 'dot'; status.innerText = 'Not connected';
         conBtn.disabled = false; disBtn.disabled = true;
     }
 }
@@ -156,42 +156,83 @@ async function connect() {
         _userDisconnected = false;
         _reconnectAttempts = 0;
 
-        log(`Connecting Group ${gid}…`);
+        log(`Connecting to group ${gid}…`);
 
-        device = await navigator.bluetooth.requestDevice({
+        await useDevice(await navigator.bluetooth.requestDevice({
             filters:          [{ name: `MESH_G${gid}` }],
             optionalServices: [_gattUUIDs.svc],
-        });
-        device.addEventListener('gattserverdisconnected', onDisconnect);
-
-        await _setupGatt();
-        _setConnectedUI('ok');
-        _startKeepalive();
-
-        // Initialise mesh topology — use sentinel id=0 until MESH_INFO gives real NODE_ID
-        meshMyId = 0;
-        meshNodes.clear();
-        meshLinks.clear();
-        meshParticles.length = 0;
-        meshMsgCount = 0;
-        document.getElementById('meshMsgCount').innerText  = '0';
-        document.getElementById('meshNodeCount').innerText = '0';
-        document.getElementById('meshMyNodeId').innerText  = '…';
-
-        const svg = document.getElementById('meshSvg');
-        const w = svg ? svg.clientWidth  : 600;
-        const h = svg ? svg.clientHeight : 400;
-        meshNodes.set(0, {
-            id: 0, hops: 0, rssi: 0, snr: 0, msgCount: 0, role: '?', stale: false,
-            x: w / 2, y: h / 2, fx: w / 2, fy: h / 2,
-            vx: 0, vy: 0, lastSeen: Date.now()
-        });
-        meshD3Update();
-
-        log('✓ Connected!');
+        }));
     } catch (e) {
         log('Error: ' + e);
     }
+}
+
+let _demoDevice = null;
+
+/** Connect to six simulated nodes instead of a board. See demo.js. */
+async function startDemo() {
+    const button = document.getElementById('demoBtn');
+    button.disabled = true;
+    document.getElementById('conBtn').disabled = true;
+    log('Loading the firmware into the page…');
+    try {
+        _gattUUIDs ??= {};
+        _demoDevice ??= await createDemoDevice();
+        _userDisconnected = false;
+        await useDevice(_demoDevice);
+        showDemoBar(true);
+        setTab('mesh');
+    } catch (e) {
+        document.getElementById('conBtn').disabled = false;
+        log('Error: ' + e.message);
+    }
+    button.disabled = false;
+}
+
+function showDemoBar(show) {
+    const bar = document.getElementById('demoBar');
+    bar.hidden = !show;
+    document.body.classList.toggle('with-demo', show);
+    bar.querySelectorAll('[data-node]').forEach(b => { b.disabled = false; b.textContent = `Switch off N${b.dataset.node}`; });
+    meshResize({ recenter: true, heat: false });
+}
+
+function switchOffDemoNode(button) {
+    _demoDevice.switchOff(Number(button.dataset.node));
+    button.disabled = true;
+    button.textContent = `N${button.dataset.node} is off`;
+}
+
+/** Connect to a Bluetooth device, or to the demo, and start with an empty map. */
+async function useDevice(found) {
+    device = found;
+    device.addEventListener('gattserverdisconnected', onDisconnect);
+
+    await _setupGatt();
+    _setConnectedUI('ok');
+    _startKeepalive();
+
+    // Initialise mesh topology — use sentinel id=0 until MESH_INFO gives real NODE_ID
+    meshMyId = 0;
+    meshNodes.clear();
+    meshLinks.clear();
+    meshParticles.length = 0;
+    meshMsgCount = 0;
+    document.getElementById('meshMsgCount').innerText  = '0';
+    document.getElementById('meshNodeCount').innerText = '0';
+    document.getElementById('meshMyNodeId').innerText  = '…';
+
+    const svg = document.getElementById('meshSvg');
+    const w = svg ? svg.clientWidth  : 600;
+    const h = svg ? svg.clientHeight : 400;
+    meshNodes.set(0, {
+        id: 0, hops: 0, rssi: 0, snr: 0, msgCount: 0, role: '?', stale: false,
+        x: w / 2, y: h / 2, fx: w / 2, fy: h / 2,
+        vx: 0, vy: 0, lastSeen: Date.now()
+    });
+    meshD3Update();
+
+    log('✓ Connected!');
 }
 
 function disconnect() {
@@ -205,6 +246,7 @@ function onDisconnect() {
     _stopKeepalive();
     writeChar = null; notifyChar = null;
     if (_userDisconnected) {
+        showDemoBar(false);
         _setConnectedUI('off');
         log('disconnected');
     } else {
@@ -395,7 +437,7 @@ function handleMeshRoute(data) {
 
     // Ensure relay (nh) node exists if not gateway
     if (nhId !== meshMyId) {
-        meshEnsureTopologyNode(nhId, Math.max(1, hopsNum - 1));
+        meshEnsureTopologyNode(nhId, 1);
     }
 
     // Only direct route ads represent a physical live local link. Multi-hop
@@ -432,8 +474,6 @@ function handleMeshNeighbor(data) {
     const existed = meshNodes.has(nodeId);
     meshMarkDirectNode(nodeId, rssiVal, snrVal, role, 1);
     if (!existed) {
-        document.getElementById('meshNodeCount').innerText =
-            [...meshNodes.keys()].filter(k => k !== meshMyId).length;
         updateMeshDstSelect();
     }
 
@@ -484,22 +524,17 @@ let LINK_FADE_START_MS = _MESH_MODE_STALE[_meshMode].grey;
 let LINK_FADE_END_MS   = _MESH_MODE_STALE[_meshMode].gone;
 let NODE_FADE_END_MS   = _MESH_MODE_STALE[_meshMode].node;
 
-// Combined link quality — lower score = worse link. Uses both RSSI and SNR.
-// RSSI: 0 (≤-120) to 90 (>-30). SNR: 0 (≤-15) to 35 (>20).
-// Returns 0–125 where higher = better link.
-function linkScore(rssi, snr) {
-    const r = Math.max(-120, Math.min(-30, Number(rssi || -80)));
-    const s = Math.max(-15, Math.min(20, Number(snr || 0)));
-    const rScore = (r + 120) * (90 / 90);       // 0..90
-    const sScore = (s + 15) * (35 / 35);         // 0..35
-    return rScore + sScore;
+// The reserve of a link in dB: how much weaker the signal may become before SF7 at 125 kHz cannot be read.
+function linkReserve(rssi, snr) {
+    const byStrength = Number.isFinite(rssi) && rssi < 0 ? rssi + 124.5 : Infinity;
+    const byNoise = Number.isFinite(snr) ? snr + 7.5 : Infinity;
+    return Math.min(byStrength, byNoise);
 }
-// Link color based on combined quality
 function linkQualityColor(rssi, snr) {
-    const s = linkScore(rssi, snr);
-    if (s > 80) return '#1A7F37';   // green — strong
-    if (s > 50) return '#D29922';   // yellow — medium
-    return '#CF222E';                // red — weak
+    const reserve = linkReserve(rssi, snr);
+    if (reserve >= 12) return '#1A7F37';  // strong
+    if (reserve >= 6) return '#D29922';   // medium
+    return '#CF222E';                     // weak
 }
 function roleColor(role) {
     switch (role) {
@@ -585,11 +620,7 @@ function meshInit() {
 
     // Force simulation — link distance varies with RSSI (strong=close, weak=far)
     function linkDistance(rssi, snr) {
-        // Combined quality → distance: strong=close, weak=far
-        const s = linkScore(rssi, snr);
-        if (s > 80)      return 130 - (s - 80) * 3.0;       // green → 40–130px
-        else if (s > 50) return 200 - (s - 50) * (70/30);   // yellow → 130–200px
-        else             return 280 - s * (80/50);           // red → 200–280px
+        return 270 - 9 * Math.max(0, Math.min(18, linkReserve(rssi, snr)));  // a stronger link is shorter
     }
     meshSim = d3.forceSimulation()
         .force('link', d3.forceLink().id(d => d.id).distance(d => linkDistance(d.rssi, d.snr)).strength(0.6))
@@ -771,6 +802,26 @@ function meshD3Update() {
             n.fx = null; n.fy = null;
         }
     });
+    // Hops on the shortest way over the live links. A route message is only sent when a route is new.
+    const queue = [meshMyId], hops = new Map([[meshMyId, 0]]);
+    while (queue.length) {
+        const id = queue.shift();
+        for (const link of linksArr) {
+            if (!link._live) continue;
+            const other = link.source === id ? link.target : link.target === id ? link.source : null;
+            if (other !== null && !hops.has(other)) { hops.set(other, hops.get(id) + 1); queue.push(other); }
+        }
+    }
+    hops.forEach((count, id) => { const n = meshNodes.get(id); if (n) n.hops = count; });
+    // A node several hops away is alive as long as its neighbours report it.
+    linksArr.forEach(link => {
+        if (!link._live) return;
+        for (const id of [link.source, link.target]) {
+            const n = meshNodes.get(id);
+            if (n) n.lastSeen = Math.max(n.lastSeen || 0, link.lastActive);
+        }
+    });
+
     // Mark for forces
     meshNodes.forEach(n => { n._hasActiveLinks = n._hasVisibleLinks || n.id === meshMyId; });
 
@@ -960,7 +1011,7 @@ function meshD3Update() {
         .text(d => {
             if (d.id === meshMyId) return d.role || 'gateway';
             if (!d._hasLinks && d._fade > 0) return d._fade >= 1 ? '' : 'lost';
-            return d.hops > 0 ? `${d.hops}hop` : '';
+            return d.hops > 0 ? `${d.hops} hop${d.hops > 1 ? 's' : ''}` : '';
         });
 
     nodeSel.exit().remove();
@@ -1070,8 +1121,6 @@ function meshAddOrUpdate(id, hops, rssi, snr, role) {
         if (role) n.role = role;
     }
 
-    const otherCount = [...meshNodes.values()].filter(n => n.id !== meshMyId && (n._fade || 0) < 1).length;
-    document.getElementById('meshNodeCount').innerText = otherCount;
     updateMeshNodeList();
     updateMeshDstSelect();
     meshD3Update();
@@ -1080,6 +1129,8 @@ function meshAddOrUpdate(id, hops, rssi, snr, role) {
 function updateMeshNodeList() {
     const list = document.getElementById('meshNodeList');
     if (!list) return;
+    document.getElementById('meshNodeCount').innerText =
+        [...meshNodes.values()].filter(n => n.id !== meshMyId && n.id !== 0 && (n._fade || 0) < 1).length;
     list.innerHTML = '';
     const now = Date.now();
     meshNodes.forEach(n => {
@@ -1121,11 +1172,11 @@ function updateMeshDstSelect() {
     const sel = document.getElementById('meshDstSelect');
     if (!sel) return;
     const current = sel.value;
-    sel.innerHTML = '<option value="0">broadcast</option><option value="255">echo_all [255]</option>';
+    sel.innerHTML = '<option value="0">All nodes</option><option value="255">All nodes, with answer</option>';
     if (!writeChar && _serialMyId) {
         const selfOpt = document.createElement('option');
         selfOpt.value = 'self';
-        selfOpt.textContent = `self [N${_serialMyId}]`;
+        selfOpt.textContent = `This board, N${_serialMyId}`;
         sel.appendChild(selfOpt);
     }
     meshNodes.forEach(n => {
@@ -1217,6 +1268,9 @@ function handleMeshRx(data) {
         log(`mesh_rx ctrl N${src}→N${dst} "${payload}"`);
     }
 
+    // Only an endpoint answers with these.
+    if (/^(CAPS|ACK):/.test(payload)) meshEnsureTopologyNode(src, hops, 'E');
+
     _ctlConsumeAck(src, payload);
     _handleDebugAck(payload);
     if (payload.startsWith('SIM:CMD:')) { _handleSimCmd(src, payload); return; }
@@ -1259,7 +1313,7 @@ function handleMeshRx(data) {
         born: Date.now()
     });
 
-    const hopStr = hops === 0 ? 'direct' : `${hops} hop${hops > 1 ? 's' : ''}`;
+    const hopStr = hops === 0 ? 'direct' : `over ${hops} relay${hops > 1 ? 's' : ''}`;
     addMeshLog(`N${src} [${hopStr}] RSSI:${rssi} SNR:${snr}  "${payload}"`, 'rx');
 }
 
@@ -1269,7 +1323,7 @@ function handleMeshTx(data) {
     if (parts.length < 6) return;
     const dst     = parts[1];
     const payload = parts.slice(5).join('|');
-    const dstLabel = dst === '0' ? 'broadcast' : `→ N${dst}`;
+    const dstLabel = dst === '0' ? '→ all' : `→ N${dst}`;
     addMeshLog(`→ TX [${dstLabel}] "${payload}"`, 'tx');
     if (isControlPayload(payload)) {
         log(`mesh_tx ctrl ${dstLabel} "${payload}"`);
@@ -1324,7 +1378,7 @@ async function sendMesh() {
     if (writeChar) {
         if (dst === '0') await send('SEND_MESH:' + msg);
         else await send(`SEND_NODE:${dst}:${msg}`);
-        addMeshLog(`→ BLE ${dst === '0' ? '[broadcast]' : `[N${dst}]`} "${msg}"`, 'tx');
+        addMeshLog(`→ BLE ${dst === '0' ? '[all]' : `[N${dst}]`} "${msg}"`, 'tx');
         mirrorSerialOutgoingBubble(msg, Number.isFinite(meshConvId) ? meshConvId : 0);
         return;
     }
@@ -1416,7 +1470,7 @@ async function toggleTopoReporting() {
     const cmd = _topoReporting ? 'TOPO:ON' : 'TOPO:OFF';
     const btn = document.getElementById('topoToggleBtn');
     if (btn) {
-        btn.textContent = _topoReporting ? 'topo: on' : 'topo: off';
+        btn.textContent = _topoReporting ? 'Topology: on' : 'Topology: off';
         btn.style.background = _topoReporting ? 'var(--ok)' : 'var(--text-dim)';
     }
     await _sendTopoCmd(cmd);
@@ -1552,7 +1606,7 @@ async function connectSerial() {
         _serialReadLoop(_serialReader);
 
         document.getElementById('serialSendRow').style.display = 'flex';
-        document.getElementById('serialBtn').textContent = 'disconnect_usb';
+        document.getElementById('serialBtn').textContent = 'Disconnect USB';
         document.getElementById('serialBtn').onclick = serialTabToggle;
         _serialTabSetUI(true);
         log('ESP32 serial connected (TX + RX)');
@@ -1718,7 +1772,7 @@ async function disconnectSerial() {
     try { if (port)   await port.close();     } catch (e) { /* ignore */ }
     document.getElementById('serialSendRow').style.display = 'none';
     const btn = document.getElementById('serialBtn');
-    if (btn) { btn.textContent = 'connect_usb'; btn.onclick = serialTabToggle; }
+    if (btn) { btn.textContent = 'Connect over USB'; btn.onclick = serialTabToggle; }
     _serialTabSetUI(false);
     log('ESP32 serial disconnected');
     appendMonitorLine(document.getElementById('serialRawLog'), 'serial disconnected', '', 300);
@@ -1867,8 +1921,8 @@ let _serialActiveConv = 0;  // 0 = broadcast
 function _serialTabSetUI(connected) {
     const btn   = document.getElementById('serialTabConnBtn');
     const badge = document.getElementById('serialTabBadge');
-    if (btn)   btn.textContent = connected ? 'disconnect_usb' : 'connect_usb';
-    if (badge) { badge.textContent = connected ? 'connected' : 'disconnected'; badge.style.color = connected ? 'var(--ok)' : ''; }
+    if (btn)   btn.textContent = connected ? 'Disconnect USB' : 'Connect over USB';
+    if (badge) { badge.textContent = connected ? 'Connected' : 'Not connected'; badge.style.color = connected ? 'var(--ok)' : ''; }
 }
 
 function _serialEnsureConv(id) {
@@ -1899,7 +1953,7 @@ function serialSelectConv(id) {
     document.querySelectorAll('.serial-conv-item').forEach(el => el.classList.remove('active'));
     document.querySelectorAll(`.serial-conv-item[data-convid="${id}"]`).forEach(el => el.classList.add('active'));
     const title = document.getElementById('serialChatTitle');
-    if (title) title.textContent = id === 0 ? 'broadcast' : String(id);
+    if (title) title.textContent = id === 0 ? 'All nodes' : `N${id}`;
     const badge = document.getElementById(`convBadge-${id}`);
     if (badge) badge.textContent = '';
 }
@@ -2034,7 +2088,7 @@ async function _refreshDriveStatus(board) {
         nameEl.style.color = 'var(--accent)';
         if (forgetEl) forgetEl.style.display = 'inline-block';
     } else {
-        nameEl.textContent = '– (first flash: pick drive)';
+        nameEl.textContent = 'not selected yet';
         nameEl.style.color = '';
         if (forgetEl) forgetEl.style.display = 'none';
     }
@@ -2105,19 +2159,19 @@ function updateBoardRoleHints() {
     const board = _selectedFlashBoard;
     const role = _boardRoles[board];
     if (board === 'nrf') {
-        if (role === 'E') hint.textContent = '// nRF endpoint — software endpoint, useful for packet tests';
-        else hint.textContent = '// BLE gateway controller, recommended default for nRF52840';
+        if (role === 'E') hint.textContent = 'Endpoint without a robot, for tests of the network';
+        else hint.textContent = 'Controller with Bluetooth, the usual role of the nRF52840';
         return;
     }
-    if (role === 'C') hint.textContent = '// ESP32 controller — supported, but nRF is the preferred BLE gateway';
-    else if (role === 'E') hint.textContent = '// endpoint node — addressed CAPS?, PING, SERVO:<angle>';
-    else hint.textContent = '// relay node only routes and forwards addressed packets';
+    if (role === 'C') hint.textContent = 'Controller over USB. For Bluetooth, use the nRF52840.';
+    else if (role === 'E') hint.textContent = 'Endpoint with the robot or a servo motor';
+    else hint.textContent = 'Relay, which only forwards packets';
 }
 
 function updateFlashButtonLabel() {
     const button = document.getElementById('btnFlashSelected');
     if (!button) return;
-    const label = _selectedFlashBoard === 'nrf' ? 'flash nrf52840' : 'flash esp32_s3';
+    const label = _selectedFlashBoard === 'nrf' ? 'Install on nRF52840' : 'Install on ESP32-S3';
     button.innerHTML = `
         <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" style="margin-right:5px">
             <path d="M19.35 10.04A7.49 7.49 0 0 0 12 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 0 0 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM17 13l-5 5-5-5h3V9h4v4h3z"/>
@@ -2357,6 +2411,11 @@ function initControlTab() {
     _updateControlLock();
 }
 
+/** The role is only known of nodes that the gateway hears itself. An endpoint further away has an unknown role. */
+function _ctlMayBeEndpoint(node) {
+    return ['E', '?', ''].includes((node.role || '').toUpperCase());
+}
+
 function _ctlNodeIsFresh(node) {
     return !!(node && (Date.now() - (node.lastSeen || 0)) <= CTL_FRESH_ENDPOINT_MS);
 }
@@ -2365,15 +2424,15 @@ function updateControlDstSelect() {
     const sel = document.getElementById('controlDstSelect');
     if (!sel) return;
     const cur = sel.value;
-    sel.innerHTML = '<option value="0">-- select node --</option>';
+    sel.innerHTML = '<option value="0">Select a node</option>';
     meshNodes.forEach(n => {
         if (n.id === meshMyId) return;
         if ((n._fade || 0) >= 1) return;
-        if ((n.role || '').toUpperCase() !== 'E') return;
+        if (!_ctlMayBeEndpoint(n)) return;
         if (!_ctlNodeIsFresh(n)) return;
         const opt = document.createElement('option');
         opt.value = String(n.id);
-        opt.textContent = 'N' + n.id + (n.role ? ' [' + n.role + ']' : '');
+        opt.textContent = `N${n.id}` + (n.role === 'E' ? '' : ' (role not known yet)');
         sel.appendChild(opt);
     });
     if ([...sel.options].some(o => o.value === cur)) sel.value = cur;
@@ -2387,7 +2446,7 @@ function _selectedControlEndpoint() {
     if (dst === '0') return null;
     const node = meshNodes.get(parseInt(dst, 10));
     if (!node) return null;
-    if ((node.role || '').toUpperCase() !== 'E') return null;
+    if (!_ctlMayBeEndpoint(node)) return null;
     if ((node._fade || 0) >= 1 || node.gone) return null;
     if (!_ctlNodeIsFresh(node)) return null;
     return { id: dst, node };
@@ -3173,7 +3232,7 @@ function toggleWaypoints() {
     if (!list || !btn) return;
     const open = list.style.display !== 'none';
     list.style.display = open ? 'none' : '';
-    btn.textContent = open ? 'waypoints ▸' : 'waypoints ▾';
+    btn.textContent = open ? 'Waypoints ▸' : 'Waypoints ▾';
 }
 
 function toggleAckLog() {
@@ -3182,7 +3241,7 @@ function toggleAckLog() {
     if (!log || !btn) return;
     const open = log.style.display !== 'none';
     log.style.display = open ? 'none' : '';
-    btn.textContent = open ? 'control log ▸' : 'control log ▾';
+    btn.textContent = open ? 'Commands ▸' : 'Commands ▾';
 }
 
 function updateWaypointList() {
@@ -3486,7 +3545,7 @@ document.addEventListener('DOMContentLoaded', () => {
     updateRoutingModeButtons(2); // Set RSSI as default routing mode
     ensureMonitorPlaceholder(
         document.getElementById('serialRawLog'),
-        '// raw USB serial output appears here after you connect a board'
+        'The output appears here after you connect a board.'
     );
 
     window.addEventListener('resize', () => {
