@@ -17,8 +17,8 @@ class Gateway:
     def __init__(self, positions, roles, seed):
         self.events, self.output = [], {n: [] for n in roles}
         self.sim = Simulation(positions, roles, seed=seed, boot_spread_s=1, on_output=self._on_output)
-        for node in self.sim.nodes.values():  # the chip reports whole dBm
-            node.radio.getRSSI = lambda radio=node.radio: int(radio._last_rssi)
+        for node in self.sim.nodes.values():
+            self.whole_dbm(node)
         self.controller = next(node for node in self.sim.nodes.values() if node.role == "C")
         firmware = self.controller.firmware
         with open(os.path.join(FIRMWARE, "code.py"), encoding="utf-8") as f:
@@ -32,6 +32,12 @@ class Gateway:
         self.sim.run_until(3)
         self._limit = firmware.BLE_NOTIFY_MAX_LEN
         self.controller.mesh.event_sink = self
+
+    @staticmethod
+    def whole_dbm(node):
+        """Report the signal strength as the chip does."""
+        radio = node.radio
+        radio.getRSSI = lambda: int(radio._last_rssi)
 
     def notify(self, message):
         """Called by the firmware for each Bluetooth notification."""

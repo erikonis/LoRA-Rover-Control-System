@@ -44,6 +44,7 @@ class HopConfirmTests(unittest.TestCase):
         mesh_core.HOP_CONFIRM = True
         self.radio = Radio()
         self.mesh = mesh_core.MeshNetwork(1, self.radio, role="C")
+        self.mesh.msg_id = 0  # otherwise a random number
         # Two ways to node 9: over 2, and over 3 with one more hop.
         now = self.clock.now
         self.mesh.neighbors.update(2, rssi=-80, now_s=now)
@@ -106,6 +107,17 @@ class HopConfirmTests(unittest.TestCase):
         self.run_silent(self.mesh.send_data, 9, "WELCOME:C")
         self.repeat(5)
         self.assertEqual(len(self.data_packets()), 1)
+
+    def test_neighbour_that_is_heard_again_is_used_at_once(self):
+        self.run_silent(self.mesh.send_data, 9, "F")
+        self.repeat(3)
+        self.assertIn(2, self.mesh._avoid)
+        self.receive(b"H:2:R:7:1,-80,8")
+        self.assertNotIn(2, self.mesh._avoid)
+
+    def test_silent_neighbour_is_better_than_none(self):
+        self.mesh._avoid[2] = self.clock.now + 30
+        self.assertEqual(self.run_silent(self.mesh._next_hop_for, 9), 2)
 
     def test_silent_neighbour_is_used_again_later(self):
         self.run_silent(self.mesh.send_data, 9, "F")

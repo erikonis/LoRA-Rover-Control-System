@@ -123,7 +123,7 @@ class MeshCoreSfFreezeTests(unittest.TestCase):
 
         text = out.getvalue()
         self.assertIn("TX_FAIL H N2|C|SF7", text)
-        self.assertIn("TX_FAIL R mid=1", text)
+        self.assertIn("TX_FAIL R mid={0}".format(mesh.route_mid), text)
         self.assertNotIn("TX_H N2|C|SF7", text)
         self.assertNotIn("TX R mid=1", text)
 
@@ -147,7 +147,7 @@ class MeshCoreSfFreezeTests(unittest.TestCase):
         now = __import__("time").monotonic()
         mesh._last_hello = now
         mesh._last_route = now
-        mesh._last_topo = now - mesh._topo_interval()
+        mesh._topo_due = now
         mesh._last_mgmt_tx = now - mesh_core.MGMT_TX_GAP_S
         with redirect_stdout(StringIO()):
             mesh.tick()
@@ -173,7 +173,6 @@ class MeshCoreSfFreezeTests(unittest.TestCase):
             mesh._set_mode(mesh_core.MODE_QUIET)
         mesh._last_hello = now
         mesh._last_route = now
-        mesh._last_topo = now
         mesh._last_expire = now - mesh_core.EXPIRE_INTERVAL_S - 1
 
         with redirect_stdout(StringIO()):
@@ -189,7 +188,6 @@ class MeshCoreSfFreezeTests(unittest.TestCase):
         now = __import__("time").monotonic()
         mesh._last_hello = now - 100
         mesh._last_route = now - 100
-        mesh._last_topo = now - 100
         mesh._last_expire = now
         mesh._last_mgmt_tx = now - mesh_core.MGMT_TX_GAP_S
 

@@ -24,9 +24,9 @@
 
     <!-- ── demo ──────────────────────────────────────────────────────────────── -->
     <div id="demoBar" hidden>
-        <span>Demo: six simulated nodes run the firmware in this page. The rover is at N6.</span>
-        <button type="button" class="btn-secondary small" data-node="2" title="The packets take another way at once. The map removes the node after about three minutes without a sign of it." onclick="switchOffDemoNode(this)">Switch off N2</button>
-        <button type="button" class="btn-secondary small" data-node="4" title="The packets take another way at once. The map removes the node after about three minutes without a sign of it." onclick="switchOffDemoNode(this)">Switch off N4</button>
+        <span>Demo: six simulated nodes run the firmware in this page. N1 sends a test message to the rover (N6) every 5 seconds.</span>
+        <button type="button" class="btn-secondary small" data-node="2" onclick="switchDemoNode(this)">Switch off N2</button>
+        <button type="button" class="btn-secondary small" data-node="4" onclick="switchDemoNode(this)">Switch off N4</button>
         <button type="button" class="btn-secondary small" onclick="disconnect()">End the demo</button>
     </div>
 
@@ -227,7 +227,21 @@
         <div class="resize-handle resize-handle-x" id="sidebarResizeHandle"></div>
 
         <main class="mesh-main">
-            <div id="meshViz"><svg id="meshSvg"></svg></div>
+            <div id="meshViz">
+                <svg id="meshSvg"></svg>
+                <ol id="meshPaths" aria-label="Last messages"></ol>
+                <button type="button" id="meshFit" class="btn-secondary small" onclick="meshFollow(true)" hidden>Show all nodes</button>
+                <div id="meshLegend">
+                    <span><i style="color:#0969DA">◆</i> controller</span>
+                    <span><i style="color:#1A7F37">▲</i> relay</span>
+                    <span><i style="color:#CF222E">■</i> endpoint, the rover</span>
+                    <span><i style="color:#8C959F">●</i> role unknown</span>
+                    <span><i class="outline"></i> silent or off</span>
+                    <span><i class="line" style="background:#0969DA"></i> message</span>
+                    <span><i class="line" style="background:#BC4C00"></i> answer</span>
+                    <span>Numbers: signal in dBm</span>
+                </div>
+            </div>
             <div class="resize-handle resize-handle-y" id="logResizeHandle"></div>
             <div id="meshLog"></div>
         </main>

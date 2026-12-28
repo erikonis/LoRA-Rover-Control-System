@@ -9,6 +9,7 @@ const DEMO_FILES = {
     'toDevice/sx1262.py': '../toDevice/sx1262.py', 'toDevice/code.py': '../toDevice/code.py',
 };
 const DEMO_STEP_MS = 100;
+const MAX_STEP_S = 65;  // a page in the background runs once per minute
 
 /** Loads Python and the firmware, and returns an object with the methods of a Bluetooth device. */
 async function createDemoDevice() {
@@ -38,6 +39,8 @@ async function createDemoDevice() {
     const run = code => python.runPythonAsync(`import json\n${code}`);
     const deliver = events => {
         for (const [port, text] of JSON.parse(events)) {
+            if (port === 'trace') showMessagePath(JSON.parse(text));
+            if (port === 'beacon') meshPulse(Number(text));
             if (port !== 'ble') continue;
             characteristic.value = new DataView(encoder.encode(text).buffer);
             characteristic.dispatchEvent(new Event('characteristicvaluechanged'));
@@ -45,12 +48,13 @@ async function createDemoDevice() {
     };
     const step = async () => {
         // The simulated time follows the real time, also if the browser slows down a page in the background.
-        const now = performance.now(), seconds = Math.min((now - device.last) / 1000, 5);
+        const now = performance.now(), passed = (now - device.last) / 1000, seconds = Math.min(passed, MAX_STEP_S);
+        if (passed > seconds) skipMeshTime((passed - seconds) * 1000);
         device.last = now;
         const commands = received.splice(0);
         deliver(await run(`
 for command in json.loads(${JSON.stringify(JSON.stringify(commands))}):
-    demo.switch_off(command[1]) if command[0] == "off" else demo.receive(*command)
+    demo.switch(*command[1:]) if command[0] == "switch" else demo.receive(*command)
 json.dumps(demo.step(${seconds}))`));
         if (device.gatt.connected) timer = setTimeout(step, DEMO_STEP_MS);
     };
@@ -60,7 +64,7 @@ json.dumps(demo.step(${seconds}))`));
         writeValueWithoutResponse: async value => { received.push(['ble', decoder.decode(value)]); },
         startNotifications: async () => {},
     });
-    device.switchOff = node => received.push(['off', node]);
+    device.switchNode = (node, on) => received.push(['switch', node, on]);
     device.gatt = {
         connected: false,
         connect: async () => {

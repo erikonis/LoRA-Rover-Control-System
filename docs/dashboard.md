@@ -27,8 +27,10 @@ With a double click on `dashboard/index.html`, everything works except flashing:
 the controller N1 looks like a board that is connected over Bluetooth. The endpoint N6 is several hops away.
 
 - Select N6 on the Rover tab and drive. Every command passes over the relays, and every answer comes back.
-- **Switch off N4** (or N2) takes a relay away. The next command uses another way. The map shows the node for about
-  three more minutes, because the firmware only then removes a node that gives no sign.
+- On the Mesh tab, a test message goes to the rover every five seconds, and you can follow it and the answer from node to
+  node.
+- **Switch off N4** (or N2) takes a relay away. The next message fails at this relay and takes another way. The same
+  button switches the relay on again.
 
 The address `dashboard/#demo` starts it at once. The demo needs a recent browser (tested with Chrome 159 and Firefox 162),
 a web server (not a double click on the file), and an internet connection for [Pyodide](https://pyodide.org) (about 6 MB,
@@ -90,13 +92,17 @@ Live topology view. Nodes appear as they discover each other, which takes 10–3
 
 ### Reading the graph
 
-- **Gateway** (nRF52840) is pinned at the center.
-- The number below a node is the count of hops on the shortest way over the live links.
-- Link color shows signal quality, the reserve before spreading factor 7 cannot be read any more: green from 12 dB, yellow from 6 dB, red below.
-- Solid links are active. Dashed links are stale and fade out.
-- A node with no active links turns grey and parks outside the rings, then disappears.
-- How long this takes depends on the beacon mode, because quiet nodes report less often: a link is gone after 30 seconds
-  (active), 1 minute (normal) or 3 minutes (quiet), a node after 1, 2 or 5 minutes.
+- Shape and color show the role: blue diamond for the controller, green triangle for a relay, red square for an endpoint.
+  A grey circle is a node whose role is not known, which happens only with boards that run older firmware.
+- The text below a node names the role and the count of hops on the shortest way over the live links.
+- Link color shows signal quality, the reserve before spreading factor 7 cannot be read any more: green from 12 dB,
+  yellow from 6 dB, red below. The number is the signal strength in dBm.
+- Dashed links are no longer reported and fade out within 30 seconds.
+- A node counts as silent when nothing of it was heard for 100 seconds, neither by the gateway nor by another node. It is
+  then drawn as a dashed outline, with the time since the last sign of it, and stays on the map for ten minutes. The limit
+  is the same in every beacon mode, because each node chooses its own mode and the slowest one sends every 30 seconds.
+
+The view shows all nodes until you move it. **Show all nodes** brings this back.
 
 Drag a node to pin it. Double-click to unpin.
 
@@ -116,11 +122,17 @@ SERVO:180
 
 `NEIGHBORS` and `ROUTES` work only for the board that is connected over USB, on the Serial tab. Other nodes do not answer them.
 
-The buttons **Quiet**, **Normal** and **Active** set the beacon mode of all nodes except the controller. A quiet node becomes active again when it hears the controller ([protocol](protocol.md)).
+The buttons **Quiet**, **Normal** and **Active** set the beacon mode of all nodes. A node still changes its mode by itself afterwards ([protocol](protocol.md)).
 
-### Animated packets
+### Messages on their way
 
-Small particles animate along links when packets move through the mesh. This is visual only — it doesn't represent exact packet paths, just activity.
+A dot carries each message from node to node: blue for a message of the controller, orange for an answer, purple for a
+message to all nodes. A red cross marks a transmission that the next node did not receive. The list in the corner names the
+way of the last messages. A ring around a node is a beacon. The dots are much slower than the messages, which need
+about 0.1 s for a hop.
+
+In the demo, the way is the one that the packet took in the simulated radio channel. With boards the gateway only knows the
+first hop of what it sends, so the dashboard draws the shortest known way and calls it the likely one.
 
 ---
 
