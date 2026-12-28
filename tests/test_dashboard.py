@@ -43,6 +43,10 @@ Object.defineProperty(navigator, 'serial', { value: { requestPort: async () => (
     readable: new ReadableStream({ start: c => { serial = c; } }),
     writable: new WritableStream({ write: v => { window.sent.push(['usb', decoder.decode(v)]); } }),
 }) } });
+window.sentByPage = async () => {  // also what still waits for its turn
+    for (let last; last !== _lastWrite; ) { last = _lastWrite; await last; }
+    return window.sent.splice(0);
+};
 window.receive = ([port, text]) => {
     if (port === 'usb' && serial) serial.enqueue(encoder.encode(text + '\\r\\n'));
     if (port === 'ble' && notify) {
@@ -63,7 +67,7 @@ class Board(Gateway):
     def run(self, seconds):
         """Let the network run, and carry the messages between the controller and the page."""
         for _ in range(int(seconds * 2)):
-            for port, text in self.page.evaluate("window.sent.splice(0)"):
+            for port, text in self.page.evaluate("window.sentByPage()"):
                 self.receive(port, text)
             self.page.evaluate("messages => messages.forEach(window.receive)", super().run(0.5))
 
@@ -151,6 +155,28 @@ def test_buttons_change_the_nodes(dashboard, button, printed):
         assert dashboard.board.heard(node, printed), node
     if button == "Hops":
         assert dashboard.board.heard(1, printed)
+
+
+def test_commands_do_not_replace_each_other(browser, address):
+    """The board keeps one unread command, and reads one in each pass of its loop."""
+    page = browser.new_page()
+    page.add_init_script(FAKE_PORTS)
+    page.goto(address)
+    page.click("#conBtn")
+    page.wait_for_function("writeChar !== null")
+    lost = page.evaluate("""async () => {
+        await window.sentByPage();
+        let unread = null, lost = 0;
+        const read = [];
+        writeChar.writeValueWithoutResponse = async v => { if (unread) lost++; unread = new TextDecoder().decode(v); };
+        const loop = setInterval(() => { if (unread) read.push(unread); unread = null; }, 200);
+        await Promise.all(['PING', 'SERVO:90', '\\0', 'ROUTES'].map(send));
+        await _lastWrite;
+        clearInterval(loop);
+        return [lost, read];
+    }""")
+    assert lost == [0, ["PING", "SERVO:90", "\0", "ROUTES"]]
+    page.close()
 
 
 def test_rover_moves_once(dashboard):
