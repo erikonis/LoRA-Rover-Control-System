@@ -80,9 +80,24 @@ In 14 networks of 12 nodes, the first relay of a working path was switched off, 
 
 Networks count only if every method had a working path before the failure, which excludes 10 of 24.
 
+### Cost of the protection
+
+With a [key](../docs/protocol.md#protection-with-a-key-optional), every packet is nine bytes longer. A command for the
+servo takes 72 ms instead of 57 ms, a short route advertisement 51 ms instead of 41 ms. The method confirmed, mean of
+10 networks for each size:
+
+| Nodes | Arrived | Arrived, with key | Median delay | Median delay, with key | Time sent | Time sent, with key |
+|---|---|---|---|---|---|---|
+| 5 | 100 % | 100 % | 90 ms | 110 ms | 10 % | 12 % |
+| 10 | 98 % | 98 % | 237 ms | 328 ms | 35 % | 40 % |
+| 15 | 96 % | 92 % | 500 ms | 737 ms | 65 % | 77 % |
+
+Up to 10 nodes the key costs little. With 15 nodes the channel is already filled by the management of the network, and
+the longer packets reduce the delivery.
+
 ## Limits
 
-- `HOP_CONFIRM` and `LINK_MARGIN` are switched off by default. They passed the simulation and the tests in `tests/`,
+- `HOP_CONFIRM`, `LINK_MARGIN` and the key are switched off by default. They passed the simulation and the tests in `tests/`,
   and were not run on boards.
 - The model does not contain the time that CircuitPython needs for calculations and for collecting garbage,
   other senders in the band, or obstacles.
@@ -95,6 +110,7 @@ Networks count only if every method had a working path before the failure, which
 pip install greenlet
 python simulation/experiments.py size       # about 15 minutes with three processes
 python simulation/experiments.py failure    # about 4 minutes
+python simulation/experiments.py key        # about 1 minute
 python simulation/record.py                 # recording for the demonstration on the website
 python tests/test_hop_confirm.py
 ```

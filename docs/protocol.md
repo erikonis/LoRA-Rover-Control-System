@@ -115,6 +115,41 @@ Short string payload (`WELCOME:<role>`) sent alongside orientation. Carries the 
 
 ---
 
+## Protection with a key (optional)
+
+Without a key, everyone within range can read packets and send commands. A key prevents foreign commands. It is
+one line in the file `settings.toml` on the drive of every board, and is the same for all nodes of a network:
+
+```toml
+MESH_KEY = "at least 16 characters, chosen at random"
+```
+
+Every packet then ends with nine more bytes:
+
+| Bytes | Content |
+|---|---|
+| 1 | node that transmits the packet, which for a forwarded packet is not its origin |
+| 4 | counter of this node, one higher for every packet |
+| 4 | start of HMAC-SHA256 over the packet, the node and the counter |
+
+A receiver drops a packet if the tag is wrong, or if the counter is not higher than the last one of the same node.
+The check is made before the packet is read, so it covers commands, hello packets and routes alike. The counter
+continues after a restart: the board stores in its permanent memory up to which number it has counted, in steps of
+4096, so the memory is rarely written.
+
+What a key does not do:
+
+- Packets stay readable. The key protects against foreign commands, not against listening.
+- All nodes share one key. Whoever can read the drive of one board can act as any node.
+- A receiver forgets the counters of the others when it restarts. Until it hears a node again, it would accept an old
+  packet of this node. The same is true for a packet that it missed.
+- All boards must have the same setting. A node without a key and a node with one do not understand each other.
+
+The key is off by default. It was tested in the [simulation](../simulation/README.md#cost-of-the-protection), not on
+boards.
+
+---
+
 ## Routing algorithm
 
 Routing is distance-vector (Bellman-Ford) with a composite route score:
