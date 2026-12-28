@@ -49,16 +49,15 @@ from the recommendation.
 
 ### 1. Open the dashboard
 
-Open `dashboard/index.html` directly in Chrome or Edge. No install needed.
-
-> File System API is required to flash firmware. Safari and Firefox don't support it.
-
-Or serve locally if you hit CORS issues:
+Serve the repository and open the dashboard in Chrome or Edge:
 
 ```bash
 python -m http.server 8000
 # then open http://localhost:8000/dashboard/
 ```
+
+A double click on `dashboard/index.html` also works, except for flashing: the browser does not let a local file read the
+firmware. Safari and Firefox support neither Web Bluetooth nor the access to the drive of a board.
 
 ### 2. Flash your nodes
 
@@ -81,13 +80,13 @@ Repeat for each board. Controller is always node 1. Relays and endpoints get IDs
 ### 3. Connect and send commands
 
 1. Power on all boards.
-2. In the **connect** tab, click **Scan** and pair with the nRF52840.
+2. In the **connect** tab, click **connect** and pair with the nRF52840.
 3. Switch to the **mesh** tab. Nodes appear as they discover each other (10 to 30 s).
 4. Open the **RobotSim** (`RobotSim/index.html`), connect to the endpoint over Web Serial.
 5. Pick a destination node in the mesh tab and send a command:
    - `CAPS?`: ask the endpoint what it supports
    - `PING`: round-trip echo test
-   - `FWD:100` or `HEADING:90`: rover movement (sent via the control tab waypoint planner)
+   - `MOVE:100` or `H:90`: rover movement (the waypoint planner of the control tab sends these)
 
 The rover simulation renders each command visually, so you can verify end-to-end delivery without physical hardware.
 
@@ -135,8 +134,11 @@ python -m pytest tests
 
 They cover the packet format, the routing, the queue for lost routes, the confirmation of each hop, the protection with
 a key, and the recovery of the radio driver after a failed transmission. `tests/test_simulation.py` runs the firmware of nine nodes in the
-[simulator](simulation/README.md) and compares the result with the stored recording. GitHub Actions runs all tests
-after every push.
+[simulator](simulation/README.md) and compares the result with the stored recording.
+
+`tests/test_dashboard.py` opens the dashboard in a browser and connects it to four simulated nodes, over replaced
+Bluetooth and USB ports. It needs `pip install playwright` and `playwright install chromium`, and is skipped without
+them. GitHub Actions runs all tests after every push.
 
 ---
 

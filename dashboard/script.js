@@ -249,7 +249,7 @@ function handleControlData(e) {
     if (msg.startsWith("MESH_DROP:"))   { log("node_drop: " + msg.substring(10)); return; }
     if (msg.startsWith("MESH_TOPO:"))     { handleMeshTopology(msg.substring(10)); return; }
     if (msg.startsWith("MESH_LINK:"))     { handleMeshLink(msg.substring(10)); return; }
-    if (msg.startsWith("MESH_TOPOLOGY:")) { handleMeshTopology(msg.substring(13)); return; }
+    if (msg.startsWith("MESH_TOPOLOGY:")) { handleMeshTopology(msg.substring(14)); return; }
     if (msg.startsWith("MESH_NODE_ADD:")) { handleMeshNodeAdd(parseInt(msg.substring(14))); return; }
     if (msg.startsWith("MESH_NODE_REMOVE:")) { handleMeshNodeRemove(parseInt(msg.substring(17))); return; }
     if (msg.startsWith("MESH_SF:"))           { updateSfDisplay(parseInt(msg.substring(8))); return; }
@@ -1094,18 +1094,25 @@ function updateMeshNodeList() {
         const roleLabel = n.role && n.role !== '?' ? ` ${n.role}` : '';
         let meta;
         if (gone) {
-            meta = `lost &nbsp;·&nbsp;${age}s ago`;
+            meta = `lost · ${age}s ago`;
         } else if (!hasLinks) {
-            meta = `no links &nbsp;·&nbsp;${age}s ago`;
+            meta = `no links · ${age}s ago`;
         } else if (n.hops === 0) {
-            meta = `${n.rssi} dBm &nbsp;·&nbsp;${age}s ago`;
+            meta = `${n.rssi} dBm · ${age}s ago`;
         } else {
-            meta = `${n.hops} hop${n.hops > 1 ? 's' : ''} &nbsp;·&nbsp;${age}s ago`;
+            meta = `${n.hops} hop${n.hops > 1 ? 's' : ''} · ${age}s ago`;
         }
         const opacity = gone ? 0.25 : (fade > 0 ? Math.max(0.4, 1 - fade) : 1);
-        el.innerHTML = `
-            <span class="mesh-node-id" style="color:${color};opacity:${opacity}">N${n.id}${roleLabel}</span>
-            <span class="mesh-node-meta">${meta}</span>`;
+        // The role is text from the radio as well.
+        const name = document.createElement('span');
+        name.className = 'mesh-node-id';
+        name.style.color = color;
+        name.style.opacity = opacity;
+        name.textContent = `N${n.id}${roleLabel}`;
+        const details = document.createElement('span');
+        details.className = 'mesh-node-meta';
+        details.textContent = meta;
+        el.append(name, details);
         list.appendChild(el);
     });
 }
@@ -1275,7 +1282,13 @@ function addMeshLog(msg, type) {
     const time = new Date().toLocaleTimeString().split(' ')[0];
     const div  = document.createElement('div');
     div.className = `mesh-log-entry mesh-log-${type || 'rx'}`;
-    div.innerHTML = `<span class="mesh-log-time">[${time}]</span><span>${msg}</span>`;
+    // The text can come from the radio, where anybody can send. As HTML it could run a script in this page.
+    const stamp = document.createElement('span');
+    stamp.className = 'mesh-log-time';
+    stamp.textContent = `[${time}]`;
+    const text = document.createElement('span');
+    text.textContent = msg;
+    div.append(stamp, text);
     log.appendChild(div);
     log.scrollTop = log.scrollHeight;
     while (log.children.length > 120) log.removeChild(log.firstChild);
@@ -1428,8 +1441,9 @@ async function _handleSimCmd(robotSrc, payload) {
     const ctrlId = rest.slice(0, sep);
     const innerCmd = rest.slice(sep + 1);
     ctlLog('SIM:CMD ' + ctrlId + ' → ' + innerCmd, 'ack-pending');
-    // Execute the simulation step locally
-    _applySimCmd(innerCmd);
+    // Move the rover on the map, unless the control tab sent the command and moves it after the confirmation
+    const sentFromControlTab = _ctlAckWait && _ctlAckWait.wrapped === `CTRL:${ctrlId}:${innerCmd}`;
+    if (!sentFromControlTab) _applySimCmd(innerCmd);
     // Send ACK back to the robot over mesh
     try {
         if (writeChar) {
@@ -1463,7 +1477,8 @@ function _applySimCmd(cmd) {
 
 async function _sendTopoCmd(cmd) {
     if (writeChar) {
-        await send(`SEND_MESH:${cmd}`);
+        // Not as SEND_MESH: the gateway puts its number before such texts, and no node would recognise the command.
+        await send(cmd);
     } else if (_serialWriter && _serialMyId) {
         await _serialWriter.write(cmd + '\n');
         addMeshLog(`→ serial: "${cmd}"`, 'tx');
@@ -1476,7 +1491,7 @@ async function setRoutingMode(mode) {
     if (writeChar) {
         await send(`ROUTING:${mode}`);
     } else if (_serialWriter && _serialMyId) {
-        await _serialWriter.write(`CMD:ROUTING:${mode}\n`);
+        await _serialWriter.write(`ROUTING:${mode}\n`);
     }
     updateRoutingModeButtons(mode);
 }
