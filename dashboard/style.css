@@ -43,7 +43,6 @@
     }
     /* The colours of the map are set in the script. The names of the nodes and the colours of the links stay. */
     #grid-dots circle { fill: var(--border); }
-    .mesh-rings circle { stroke: var(--border); }
     .mesh-node-id { filter: brightness(1.6); }
     .mesh-links text { stroke: var(--bg); }
     .mesh-node .node-shape { stroke: var(--text); }
@@ -476,7 +475,40 @@ input:focus {
 
 /* mesh node/link SVG classes */
 .mesh-node { cursor: pointer; }
-.mesh-link  { pointer-events: none; }
+.node-label { fill: var(--text); }
+.node-sublabel { fill: var(--text-dim); }
+.mesh-node.silent text { opacity: 0.75; }
+.node-label, .node-sublabel { paint-order: stroke; stroke: var(--bg); stroke-width: 3px; }
+.link-hit { stroke: transparent; stroke-width: 16px; }
+.mesh-link text, .mesh-trails, .mesh-particles { pointer-events: none; }
+.mesh-pkt { stroke: #FFFFFF; stroke-width: 2px; }
+.mesh-loss { fill: var(--err); font-size: 20px; font-weight: 700; text-anchor: middle; dominant-baseline: central; }
+
+/* the last messages, and what the colours mean */
+#meshPaths {
+    position: absolute; top: 10px; left: 10px; margin: 0; padding: 0; list-style: none;
+    display: grid; gap: 4px; font-size: 11px; pointer-events: none;
+}
+#meshPaths li {
+    display: flex; gap: 8px; align-items: baseline; padding: 3px 8px; width: max-content; max-width: 100%;
+    background: var(--surface); border: 1px solid var(--border-sub); border-left: 3px solid;
+}
+#meshPaths li:not(:first-child) { opacity: 0.6; }
+#meshPaths b { font-family: var(--mono); font-weight: 600; }
+#meshPaths span { color: var(--text-dim); }
+#meshViz { container-type: inline-size; }
+@container (max-width: 760px) { #meshPaths li:nth-child(n + 3) { display: none; } }
+#meshFit { position: absolute; top: 10px; right: 10px; }
+#meshFit[hidden] { display: none; }
+#meshLegend {
+    position: absolute; left: 10px; right: 10px; bottom: 8px; display: flex; flex-wrap: wrap; gap: 2px 14px;
+    font-size: 11px; color: var(--text-dim); pointer-events: none;
+}
+#meshLegend i { font-style: normal; }
+#meshLegend .outline {
+    display: inline-block; width: 9px; height: 9px; border: 1.5px dashed var(--text-dim); border-radius: 50%;
+}
+#meshLegend .line { display: inline-block; width: 14px; height: 4px; vertical-align: middle; }
 
 /* ── sim tab ─────────────────────────────────────────────────────────────────── */
 #view-sim { padding: 0; }
@@ -894,11 +926,12 @@ body.resizing-y {
     /* The parts of a page are below each other, and the page scrolls. */
     #demoBar { height: auto; flex-wrap: wrap; padding: 8px 12px; }
     #demoBar span { flex-basis: 100%; }
-    .with-demo .view-section { top: 148px; }
+    .with-demo .view-section { top: 168px; }
     .view-section.active { overflow-y: auto; }
-    #view-mesh.active { display: block; }
+    #view-mesh.active { display: flex; flex-direction: column; }
     #view-mesh .glass-sidebar { width: 100% !important; height: auto; border-right: 0; }
-    #view-mesh .mesh-main { height: 100%; }
+    /* The map is the main part, so it comes first. */
+    #view-mesh .mesh-main { flex: none; height: 82%; order: -1; }
     #sidebarResizeHandle { display: none; }
     .control-layout { display: block; height: auto; }
     .control-sidebar { width: 100%; height: auto; border-right: 0; }

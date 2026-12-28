@@ -60,7 +60,7 @@ A double click on `dashboard/index.html` also works, except for flashing: the br
 firmware. Safari and Firefox support neither Web Bluetooth nor the access to the drive of a board.
 
 **No boards at hand?** Click **Try it without boards**. Six simulated nodes then run the firmware in the page, and the
-rover can be driven over several hops ([details](docs/dashboard.md#demo-without-boards)).
+rover can be driven over several hops, with every message drawn on its way ([details](docs/dashboard.md#demo-without-boards)).
 
 ### 2. Flash your nodes
 
@@ -137,7 +137,8 @@ python -m pytest tests
 
 They cover the packet format, the routing, the queue for lost routes, the confirmation of each hop, the protection with
 a key, and the recovery of the radio driver after a failed transmission. `tests/test_simulation.py` runs the firmware of nine nodes in the
-[simulator](simulation/README.md) and compares the result with the stored recording.
+[simulator](simulation/README.md). `tests/test_stability.py` checks there that nodes stay visible, and that messages arrive
+after a link breaks or a node starts again.
 
 `tests/test_dashboard.py` opens the dashboard in a browser and connects it to four simulated nodes, over replaced
 Bluetooth and USB ports. It needs `pip install playwright` and `playwright install chromium`, and is skipped without

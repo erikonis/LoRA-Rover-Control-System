@@ -48,7 +48,7 @@ def usable_network(count, number):
 def configure(sim, method):
     """Select how messages are delivered.
 
-    signal, hops   the two routing modes of the firmware as it was submitted
+    signal, hops   the two routing modes, without confirmation. Up to commit ecf8566 this was the submitted firmware.
     confirmed      signal, and every hop is confirmed (HOP_CONFIRM)
     reliable       confirmed, and weak links are avoided (LINK_MARGIN)
     calm           reliable, and an unstable network keeps the beacon intervals of a normal one

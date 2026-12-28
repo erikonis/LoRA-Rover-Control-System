@@ -193,14 +193,23 @@ function showDemoBar(show) {
     const bar = document.getElementById('demoBar');
     bar.hidden = !show;
     document.body.classList.toggle('with-demo', show);
-    bar.querySelectorAll('[data-node]').forEach(b => { b.disabled = false; b.textContent = `Switch off N${b.dataset.node}`; });
+    bar.querySelectorAll('[data-node]').forEach(b => { b.textContent = `Switch off N${b.dataset.node}`; });
     meshResize({ recenter: true, heat: false });
 }
 
-function switchOffDemoNode(button) {
-    _demoDevice.switchOff(Number(button.dataset.node));
-    button.disabled = true;
-    button.textContent = `N${button.dataset.node} is off`;
+function switchDemoNode(button) {
+    const id = Number(button.dataset.node), node = meshNodes.get(id);
+    const on = button.textContent.startsWith('Switch on');
+    _demoDevice.switchNode(id, on);
+    button.textContent = `Switch ${on ? 'off' : 'on'} N${id}`;
+    if (node) node.switchedOff = !on;
+    meshD3Update();
+}
+
+/** Called by the demo when the browser stopped the page: this time did not pass in the network. */
+function skipMeshTime(ms) {
+    meshNodes.forEach(n => { n.lastSeen += ms; });
+    for (const links of [meshLinks, ...meshGraph.values()]) links.forEach(info => { info.lastActive += ms; });
 }
 
 /** Connect to a Bluetooth device, or to the demo, and start with an empty map. */
@@ -216,7 +225,10 @@ async function useDevice(found) {
     meshMyId = 0;
     meshNodes.clear();
     meshLinks.clear();
-    meshParticles.length = 0;
+    meshGraph.clear();
+    meshParticles.length = meshPulses.length = 0;
+    document.getElementById('meshPaths').replaceChildren();
+    meshFollow(true);
     meshMsgCount = 0;
     document.getElementById('meshMsgCount').innerText  = '0';
     document.getElementById('meshNodeCount').innerText = '0';
@@ -226,7 +238,7 @@ async function useDevice(found) {
     const w = svg ? svg.clientWidth  : 600;
     const h = svg ? svg.clientHeight : 400;
     meshNodes.set(0, {
-        id: 0, hops: 0, rssi: 0, snr: 0, msgCount: 0, role: '?', stale: false,
+        id: 0, hops: 0, rssi: 0, snr: 0, msgCount: 0, role: '?',
         x: w / 2, y: h / 2, fx: w / 2, fy: h / 2,
         vx: 0, vy: 0, lastSeen: Date.now()
     });
@@ -292,6 +304,7 @@ function handleControlData(e) {
     if (msg.startsWith("MESH_TOPO:"))     { handleMeshTopology(msg.substring(10)); return; }
     if (msg.startsWith("MESH_LINK:"))     { handleMeshLink(msg.substring(10)); return; }
     if (msg.startsWith("MESH_TOPOLOGY:")) { handleMeshTopology(msg.substring(14)); return; }
+    if (msg.startsWith("MESH_ROLE:"))     { handleMeshRole(msg.substring(10)); return; }
     if (msg.startsWith("MESH_NODE_ADD:")) { handleMeshNodeAdd(parseInt(msg.substring(14))); return; }
     if (msg.startsWith("MESH_NODE_REMOVE:")) { handleMeshNodeRemove(parseInt(msg.substring(17))); return; }
     if (msg.startsWith("MESH_SF:"))           { updateSfDisplay(parseInt(msg.substring(8))); return; }
@@ -386,9 +399,9 @@ function handleMeshTopology(data) {
     });
     // Ensure referenced nodes exist, but do not count topology mentions as direct live presence.
     for (const [nid, neighbors] of meshGraph) {
-        meshEnsureTopologyNode(nid, 1);
+        meshEnsureTopologyNode(nid);
         for (const nbrId of neighbors.keys()) {
-            meshEnsureTopologyNode(nbrId, 1);
+            meshEnsureTopologyNode(nbrId);
         }
     }
     meshD3Update();
@@ -404,14 +417,21 @@ function handleMeshLink(data) {
     if (!meshGraph.has(b)) meshGraph.set(b, new Map());
     meshGraph.get(a).set(b, { rssi, snr, lastActive: now, missedAt: null });
     meshGraph.get(b).set(a, { rssi, snr, lastActive: now, missedAt: null });
-    meshEnsureTopologyNode(a, 1);
-    meshEnsureTopologyNode(b, 1);
+    meshEnsureTopologyNode(a);
+    meshEnsureTopologyNode(b);
+    meshD3Update();
+}
+
+/** The role of a node that the gateway may not hear itself, as node|role */
+function handleMeshRole(data) {
+    const [id, role] = data.split('|');
+    meshEnsureTopologyNode(parseInt(id), 0, role);
     meshD3Update();
 }
 
 function handleMeshNodeAdd(nodeId) {
     log(`topology: new node N${nodeId}`);
-    meshEnsureTopologyNode(nodeId, 1);
+    meshEnsureTopologyNode(nodeId);
     meshD3Update();
 }
 
@@ -421,7 +441,9 @@ function handleMeshNodeRemove(nodeId) {
     for (const [nid, neighbors] of meshGraph) {
         neighbors.delete(nodeId);
     }
-    // Don't remove from meshNodes — let stale detection handle it
+    // No node has heard it for 90 s. It stays on the map as silent, unless it sent something to the gateway since.
+    const n = meshNodes.get(nodeId), limit = Date.now() - NODE_SILENT_MS;
+    if (n && !((n.lastHeard || 0) > limit)) n.lastSeen = Math.min(n.lastSeen || 0, limit - 1);
     meshD3Update();
 }
 
@@ -482,6 +504,7 @@ function handleMeshNeighbor(data) {
 
     updateMeshNodeList();
     meshD3Update();
+    if (device !== _demoDevice) meshPulse(nodeId);
     addMeshLog(`neighbor N${nodeId}: rssi=${rssiVal} snr=${snrVal}`, 'rt');
 }
 
@@ -502,6 +525,8 @@ const meshGraph     = new Map();  // Map<nodeId, Map<neighborId, {rssi, lastActi
 let meshSim          = null;
 let meshSvgRoot      = null;
 let meshZoomTransform = d3.zoomIdentity;
+let meshZoom         = null;
+let meshFollows      = true;  // the view shows all nodes until the user moves it
 let selectedDst      = 0;
 let _serialPort      = null;
 let _serialWriter    = null;
@@ -509,20 +534,11 @@ let _particleId      = 0;
 let _meshLayoutSignature = '';
 let _meshLastSize = { w: 0, h: 0 };
 
-// SF → link color (green=best, red=worst)
-// Stale/fade timing — updated dynamically from MESH_MODE: notification.
-// Topology now piggybacks on hello (see firmware MODE_INTERVALS).
-// Timers based on 3×/6×/10× hello interval per mode.
-const _MESH_MODE_STALE = {
-    1: { grey: 15000,  gone: 30000,  node: 60000   },  // ACTIVE  hello=5s
-    2: { grey: 30000,  gone: 60000,  node: 120000  },  // NORMAL  hello=10s
-    3: { grey: 90000,  gone: 180000, node: 300000  },  // QUIET   hello=30s
-};
-let _meshMode = 1;  // default: ACTIVE until first MESH_MODE: arrives
-let STALE_TIMEOUT_MS   = _MESH_MODE_STALE[_meshMode].grey;
-let LINK_FADE_START_MS = _MESH_MODE_STALE[_meshMode].grey;
-let LINK_FADE_END_MS   = _MESH_MODE_STALE[_meshMode].gone;
-let NODE_FADE_END_MS   = _MESH_MODE_STALE[_meshMode].node;
+// When a node counts as silent. Each node chooses its own time between two beacons, up to 30 s, and the gateway does
+// not know it. The limit is therefore the same for all: three beacons of the slowest node.
+const NODE_SILENT_MS = 100000;
+const NODE_GONE_MS   = 600000;  // a silent node stays on the map for this long
+const LINK_FADE_MS   = 30000;   // a link that is no longer reported is dashed for this long
 
 // The reserve of a link in dB: how much weaker the signal may become before SF7 at 125 kHz cannot be read.
 function linkReserve(rssi, snr) {
@@ -557,20 +573,15 @@ function meshEdgeKey(a, b) {
     return `${Math.min(a, b)}-${Math.max(a, b)}`;
 }
 
-function meshEnsureTopologyNode(id, hops = 1, role = null) {
+/** `hops` is 0 if the message says nothing about the distance. */
+function meshEnsureTopologyNode(id, hops = 0, role = null) {
     if (!Number.isFinite(id) || id === meshMyId) return;
     if (!meshNodes.has(id)) {
         meshAddOrUpdate(id, hops, 0, null, role || undefined);
-        const n = meshNodes.get(id);
-        if (n) {
-            n._lastDirect = null;
-            if (n._disconnectedSince == null) n._disconnectedSince = Date.now();
-        }
     } else {
         const n = meshNodes.get(id);
-        if (hops < (n.hops || 99)) n.hops = hops;
+        if (hops && hops < (n.hops || 99)) n.hops = hops;
         if (role) n.role = role;
-        n.gone = false;
     }
 }
 
@@ -585,11 +596,13 @@ function meshMarkDirectNode(id, rssi = 0, snr = null, role = null, hops = 1) {
     if (Number.isFinite(rssi)) n.rssi = rssi;
     if (snr != null && Number.isFinite(snr)) n.snr = snr;
     if (role) n.role = role;
-    n.lastSeen = Date.now();
-    n._lastDirect = Date.now();
-    n._disconnectedSince = null;
-    n.stale = false;
-    n.gone = false;
+    n.lastSeen = n.lastHeard = Date.now();
+}
+
+/** The nodes are closer to each other in a small map, so that they need not be drawn smaller. */
+function meshSpread() {
+    const svg = document.getElementById('meshSvg');
+    return Math.max(0.45, Math.min(1, svg.clientWidth / 750, svg.clientHeight / 520)) || 1;
 }
 
 function meshInit() {
@@ -614,31 +627,33 @@ function meshInit() {
     // Zoom
     const zoom = d3.zoom().scaleExtent([0.2, 4])
         .on('zoom', e => {
+            if (e.sourceEvent) meshFollow(false);
             meshZoomTransform = e.transform;
             if (meshSvgRoot) meshSvgRoot.attr('transform', e.transform);
         });
     svg.call(zoom);
+    meshZoom = zoom;
 
     // Root group — layers in Z order
     meshSvgRoot = svg.append('g');
-    meshSvgRoot.append('g').attr('class', 'mesh-rings');
     meshSvgRoot.append('g').attr('class', 'mesh-links');
-    meshSvgRoot.append('g').attr('class', 'mesh-particles');
+    meshSvgRoot.append('g').attr('class', 'mesh-trails');
     meshSvgRoot.append('g').attr('class', 'mesh-nodes');
+    meshSvgRoot.append('g').attr('class', 'mesh-particles');
 
     // Force simulation — link distance varies with RSSI (strong=close, weak=far)
     function linkDistance(rssi, snr) {
-        return 270 - 9 * Math.max(0, Math.min(18, linkReserve(rssi, snr)));  // a stronger link is shorter
+        return meshSpread() * (330 - 9 * Math.max(0, Math.min(18, linkReserve(rssi, snr))));  // a stronger link is shorter
     }
     meshSim = d3.forceSimulation()
         .force('link', d3.forceLink().id(d => d.id).distance(d => linkDistance(d.rssi, d.snr)).strength(0.6))
-        .force('charge', d3.forceManyBody().strength(d => (d._hasActiveLinks || d.id === meshMyId) ? -150 : 0))
-        .force('collision', d3.forceCollide(40))
+        .force('charge', d3.forceManyBody().strength(d => (d._hasActiveLinks || d.id === meshMyId) ? -900 * meshSpread() ** 2 : 0))
+        .force('collision', d3.forceCollide(48))
         .alphaDecay(0.08)
         .on('tick', meshD3Tick);
 
     meshAnimLoop();
-    setInterval(updateMeshNodeList, 2000);
+    setInterval(() => { meshD3Update(); updateMeshNodeList(); }, 2000);
 }
 
 function meshResize(options = {}) {
@@ -656,6 +671,10 @@ function meshResize(options = {}) {
     _meshLastSize = { w, h };
 
     d3.select('#meshSvg').attr('width', w).attr('height', h);
+    // The forces read their distances again.
+    if (meshSim) for (const [force, part] of [['link', 'distance'], ['charge', 'strength']]) {
+        meshSim.force(force)[part](meshSim.force(force)[part]());
+    }
 
     if (meshSim) {
         if (recenter && (dx || dy)) {
@@ -705,110 +724,52 @@ function meshD3Update() {
     if (gw && gw.fx == null) { gw.x = cx; gw.y = cy; gw.fx = cx; gw.fy = cy; gw.vx = 0; gw.vy = 0; }
 
     const nowTs = Date.now();
-    const goneNodes = new Set();
+    nodesArr.forEach(n => { n._hasLinks = n._hasVisibleLinks = n.id === meshMyId; });
 
-    // First pass: basic age properties
-    nodesArr.forEach(n => {
-        if (n.id === meshMyId) {
-            n.lastSeen = nowTs; n.stale = false; n.gone = false; n._fade = 0;
-            n._hasLinks = true; n._hasVisibleLinks = true; n._disconnectedSince = null;
-            return;
-        }
-        n._fade = 0; n._hasLinks = false; n._hasVisibleLinks = false;
-    });
-
-    // Build links — include fading links (within LINK_FADE_END_MS), skip fully expired
+    // The links, from the gateway's own neighbours (meshLinks) and from the reports of all nodes (meshGraph)
     const linkByKey = new Map();
-    function addConnectionLink(aId, bId, info, sourceKind) {
-        if (aId === bId) return;
-        const nodeA = meshNodes.get(aId);
-        const nodeB = meshNodes.get(bId);
-        if (!nodeA || !nodeB || nodeA.gone || nodeB.gone) return;
-        const missedAge = info.missedAt != null ? (nowTs - info.missedAt) : null;
-        const normalAge = nowTs - (info.lastActive || nowTs);
-        const expired = missedAge != null
-            ? missedAge > LINK_FADE_END_MS
-            : normalAge > LINK_FADE_END_MS;
-        if (expired) return;
-        if (goneNodes.has(aId) || goneNodes.has(bId)) return;
-        const key = meshEdgeKey(aId, bId);
-        const existing = linkByKey.get(key);
-        if (existing && existing.lastActive >= info.lastActive) return;
-        const linkSnr = info.snr != null ? info.snr
-            : (meshNodes.get(aId)?.snr ?? meshNodes.get(bId)?.snr ?? null);
-        const linkFade = missedAge != null
-            ? Math.max(0.01, Math.min(1, missedAge / LINK_FADE_END_MS))
-            : Math.max(0, Math.min(1, (normalAge - LINK_FADE_START_MS) / (LINK_FADE_END_MS - LINK_FADE_START_MS)));
-        const live = linkFade <= 0;
-        linkByKey.set(key, {
-            source: aId, target: bId,
-            rssi: info.rssi, snr: linkSnr, sf: info.sf,
-            hops: info.hops || 0, lastActive: info.lastActive,
-            kind: sourceKind || 'connection',
-            _fade: linkFade,
-            _live: live
-        });
+    function addLink(aId, bId, info) {
+        const a = meshNodes.get(aId), b = meshNodes.get(bId);
+        if (!a || !b) return true;
+        const silentFor = nowTs - info.lastActive - NODE_SILENT_MS;
+        const live = info.missedAt == null && silentFor <= 0 && !a.switchedOff && !b.switchedOff;
+        const fade = live ? 0 : Math.max(0.01, (info.missedAt != null ? nowTs - info.missedAt : silentFor) / LINK_FADE_MS);
+        if (fade >= 1) return false;
+        if (live) for (const n of [a, b]) n.lastSeen = Math.max(n.lastSeen || 0, info.lastActive);
+        const key = meshEdgeKey(aId, bId), other = linkByKey.get(key);
+        if (!other || (live && !other._live) || (live === other._live && info.lastActive > other.lastActive)) {
+            linkByKey.set(key, { source: aId, target: bId, rssi: info.rssi, snr: info.snr ?? null,
+                                 lastActive: info.lastActive, _fade: fade, _live: live });
+        }
+        return true;
     }
-    meshLinks.forEach((link, key) => {
+    meshLinks.forEach((info, key) => {
         const [aId, bId] = key.split('-').map(Number);
-        if (aId === bId) { meshLinks.delete(key); return; }
-        if (link.missedAt != null && nowTs - link.missedAt > LINK_FADE_END_MS) { meshLinks.delete(key); return; }
-        if (link.missedAt == null && nowTs - (link.lastActive || 0) > LINK_FADE_END_MS) { meshLinks.delete(key); return; }
-        addConnectionLink(aId, bId, link, 'route');
+        if (aId === bId || !addLink(aId, bId, info)) meshLinks.delete(key);
     });
-    meshGraph.forEach((neighbors, srcId) => {
-        neighbors.forEach((info, nbrId) => {
-            if (info.missedAt != null && nowTs - info.missedAt > LINK_FADE_END_MS) {
-                neighbors.delete(nbrId);
-                return;
-            }
-            addConnectionLink(srcId, nbrId, info, 'topology');
-        });
-        if (neighbors.size === 0) meshGraph.delete(srcId);
+    meshGraph.forEach((neighbors, aId) => {
+        neighbors.forEach((info, bId) => { if (!addLink(aId, bId, info)) neighbors.delete(bId); });
+        if (neighbors.size === 0) meshGraph.delete(aId);
     });
     const linksArr = [...linkByKey.values()];
-
-    // Visible dashed links keep the topology stable until their 30s countdown ends.
-    // Only live solid links keep nodes colored/connected.
-    const visibleLinkNodes = new Set();
-    const liveLinkNodes = new Set();
     linksArr.forEach(link => {
-        const s = typeof link.source === 'object' ? link.source.id : link.source;
-        const t = typeof link.target === 'object' ? link.target.id : link.target;
-        visibleLinkNodes.add(s); visibleLinkNodes.add(t);
-        if (link._live) { liveLinkNodes.add(s); liveLinkNodes.add(t); }
+        for (const id of [link.source, link.target]) {
+            const n = meshNodes.get(id);
+            n._hasVisibleLinks = true;
+            if (link._live) n._hasLinks = true;
+        }
     });
 
-    // Second pass: node fade, grey, freeze, unfreeze
     nodesArr.forEach(n => {
-        if (n.id === meshMyId) return;
-        n._hasLinks = liveLinkNodes.has(n.id);
-        n._hasVisibleLinks = visibleLinkNodes.has(n.id);
-        if (n._hasLinks) {
-            n._disconnectedSince = null;
-            n.gone = false;
-            n._fade = 0;
-            n.stale = false;
-        } else {
-            if (n._disconnectedSince == null) n._disconnectedSince = nowTs;
-            const disconnectedAge = nowTs - n._disconnectedSince;
-            n.gone = disconnectedAge > NODE_FADE_END_MS;
-            n._fade = Math.max(0, Math.min(1, disconnectedAge / NODE_FADE_END_MS));
-            n.stale = true;
-        }
-        if (n.gone) { goneNodes.add(n.id); n._fade = 1; return; }
-        // Freeze only after all visible links are gone. While dashed links are
-        // fading, they still hold the topology in place.
-        if (!n._hasVisibleLinks && !n.gone && !n.pinned && n.fx == null && n._wasLinked) {
-            const angle = Math.atan2(n.y - cy, n.x - cx) || Math.random() * Math.PI * 2;
-            n.fx = cx + Math.cos(angle) * 310;
-            n.fy = cy + Math.sin(angle) * 310;
-        }
-        if (n._hasVisibleLinks) { n._wasLinked = true; }
-        // Unfreeze when a live link comes back — node jumps back into the layout
-        if (n._hasLinks && !n.pinned && n.fx != null) {
-            n.fx = null; n.fy = null;
-        }
+        if (n.id === meshMyId) n.lastSeen = nowTs;
+        // A node is there as long as anything of it is heard, also without a link in the last report.
+        n.silent = nowTs - (n.lastSeen || 0) > NODE_SILENT_MS;
+        n.gone = nowTs - (n.lastSeen || 0) > NODE_GONE_MS;
+        n._fade = n.gone ? 1 : n.silent ? 0.5 : 0;
+        if (n.id === meshMyId || n.pinned) return;
+        // Without links nothing holds a node in place.
+        if (n._hasVisibleLinks) { n.fx = null; n.fy = null; }
+        else if (n.fx == null && n.x != null) { n.fx = n.x; n.fy = n.y; }
     });
     // Hops on the shortest way over the live links. A route message is only sent when a route is new.
     const queue = [meshMyId], hops = new Map([[meshMyId, 0]]);
@@ -820,32 +781,10 @@ function meshD3Update() {
             if (other !== null && !hops.has(other)) { hops.set(other, hops.get(id) + 1); queue.push(other); }
         }
     }
-    hops.forEach((count, id) => { const n = meshNodes.get(id); if (n) n.hops = count; });
-    // A node several hops away is alive as long as its neighbours report it.
-    linksArr.forEach(link => {
-        if (!link._live) return;
-        for (const id of [link.source, link.target]) {
-            const n = meshNodes.get(id);
-            if (n) n.lastSeen = Math.max(n.lastSeen || 0, link.lastActive);
-        }
-    });
+    hops.forEach((count, id) => { if (meshNodes.has(id)) meshNodes.get(id).hops = count; });
 
     // Mark for forces
     meshNodes.forEach(n => { n._hasActiveLinks = n._hasVisibleLinks || n.id === meshMyId; });
-
-    // Subtle dashed hop-distance rings
-    const ringsG = meshSvgRoot.select('.mesh-rings');
-    const ringRadii = [120, 200, 280];
-    const ringsSel = ringsG.selectAll('circle.orbit-ring').data(ringRadii);
-    ringsSel.enter().append('circle').attr('class', 'orbit-ring')
-        .merge(ringsSel)
-        .attr('cx', cx).attr('cy', cy)
-        .attr('r', d => d)
-        .attr('fill', 'none')
-        .attr('stroke', '#D0D7DE')
-        .attr('stroke-width', 1)
-        .attr('stroke-dasharray', '4,8');
-    ringsSel.exit().remove();
 
     // Links
     const linksG  = meshSvgRoot.select('.mesh-links');
@@ -858,24 +797,16 @@ function meshD3Update() {
 
     const linkEnter = linkSel.enter().append('g').attr('class', 'link-group mesh-link');
     linkEnter.append('line');
+    linkEnter.append('line').attr('class', 'link-hit');  // wide, so that the pointer finds it
+    linkEnter.append('title');
     linkEnter.append('text').attr('class', 'link-dbm')
         .attr('font-family', "'JetBrains Mono', monospace")
-        .attr('font-size', '9px')
+        .attr('font-size', '10px')
         .attr('text-anchor', 'middle')
         .attr('dominant-baseline', 'middle')
         .attr('paint-order', 'stroke')
         .attr('stroke', '#F6F9FC')
-        .attr('stroke-width', 3)
-        .attr('stroke-linejoin', 'round');
-    linkEnter.append('text').attr('class', 'link-snr')
-        .attr('font-family', "'JetBrains Mono', monospace")
-        .attr('font-size', '9px')
-        .attr('font-weight', '600')
-        .attr('text-anchor', 'middle')
-        .attr('dominant-baseline', 'middle')
-        .attr('paint-order', 'stroke')
-        .attr('stroke', '#F6F9FC')
-        .attr('stroke-width', 3)
+        .attr('stroke-width', 4)
         .attr('stroke-linejoin', 'round');
 
     const linkMerge = linkEnter.merge(linkSel);
@@ -885,31 +816,12 @@ function meshD3Update() {
         .attr('stroke-width', 2)
         .attr('stroke-opacity', d => Math.max(0, 0.7 * (1 - d._fade)))
         .attr('stroke-dasharray', d => d._fade > 0 ? '4,6' : null);
-    // dBm label
+    linkMerge.select('title').text(d => Number.isFinite(d.rssi)
+        ? `${d.rssi} dBm` + (d.snr != null ? `, ${Math.round(d.snr)} dB above the noise` : '') : '');
     linkMerge.select('text.link-dbm')
-        .attr('display', d => d._live && Number.isFinite(d.rssi) ? null : 'none')
-        .attr('fill', d => {
-            if (d._fade > 0) return '#D0D7DE';
-            return linkTextColor(d.rssi, d.snr);
-        })
-        .attr('opacity', d => Math.max(0, 1 - d._fade))
-        .text(d => {
-            if (!Number.isFinite(d.rssi)) return '';
-            return d._fade >= 1 ? '' : `${d.rssi}dBm`;
-        });
-    // SNR label
-    linkMerge.select('text.link-snr')
-        .attr('display', d => d._live && Number.isFinite(d.snr) ? null : 'none')
-        .attr('fill', d => {
-            if (d._fade > 0) return '#D0D7DE';
-            if (d.snr == null) return 'transparent';
-            return linkTextColor(d.rssi, d.snr);
-        })
-        .attr('opacity', d => Math.max(0, 1 - d._fade))
-        .text(d => {
-            if (!Number.isFinite(d.snr)) return '';
-            return d._fade >= 1 ? '' : `SNR${Math.round(d.snr)}`;
-        });
+        .attr('display', d => d._live && d.rssi < 0 ? null : 'none')
+        .attr('fill', d => linkTextColor(d.rssi, d.snr))
+        .text(d => d.rssi);
 
     linkSel.exit().remove();
 
@@ -938,19 +850,14 @@ function meshD3Update() {
         .attr('fill', 'none')
         .attr('stroke', '#0969DA')
         .attr('stroke-width', 2);
-    // Label
     nodeEnter.append('text').attr('class', 'node-label')
         .attr('font-family', "'JetBrains Mono', monospace")
+        .attr('font-size', '12px')
         .attr('font-weight', '700')
-        .attr('text-anchor', 'middle')
-        .attr('dominant-baseline', 'middle');
-    // Sublabel
+        .attr('text-anchor', 'middle');
     nodeEnter.append('text').attr('class', 'node-sublabel')
-        .attr('font-family', "'JetBrains Mono', monospace")
-        .attr('font-size', '9px')
-        .attr('text-anchor', 'middle')
-        .attr('dominant-baseline', 'middle')
-        .attr('fill', '#8C959F');
+        .attr('font-size', '10px')
+        .attr('text-anchor', 'middle');
 
     // Drag — gateway node is pinned, other nodes stay where the user places them.
     // Double-click a node to release its manual pin back to the live layout.
@@ -989,36 +896,25 @@ function meshD3Update() {
 
     const nodeMerge = nodeEnter.merge(nodeSel);
 
-    // All nodes: role-colored fill, black edges. Gateway: thicker border.
+    // The colour is the role. A silent node is an outline.
+    nodeMerge.classed('silent', d => isSilent(d));
     nodeMerge.select('path.node-shape')
         .attr('d', d => shapePath(d, nodeSize(d)))
-        .attr('fill', d => (d._hasLinks || d.id === meshMyId) ? roleColor(d.role) : '#8C959F')
-        .attr('stroke', '#1F2328')
+        .attr('fill', d => isSilent(d) ? 'transparent' : roleColor(d.role))
+        .attr('stroke', d => isSilent(d) ? roleColor(d.role) : '#1F2328')
         .attr('stroke-width', d => d.id === meshMyId ? 3 : 2)
-        .attr('opacity', d => Math.max(0.08, 1 - d._fade));
+        .attr('stroke-dasharray', d => isSilent(d) ? '4,4' : null);
 
     nodeMerge.select('path.selection-ring')
         .attr('d', d => shapePath(d, nodeSize(d) + 8))
         .attr('opacity', d => d.id === selectedDst ? 1 : 0);
 
     nodeMerge.select('text.node-label')
-        .attr('font-size', d => d.id === meshMyId ? '12px' : '11px')
-        .attr('fill', d => '#FFFFFF')
-        .attr('opacity', d => Math.max(0.08, 1 - d._fade))
-        .text(d => {
-            if (d.id === 0) return '?';
-            const roleTag = d.role && d.role !== '?' ? d.role : '';
-            return `N${d.id}${roleTag}`;
-        });
-
+        .attr('dy', d => nodeSize(d) + 16)
+        .text(d => d.id === 0 ? '?' : `N${d.id}`);
     nodeMerge.select('text.node-sublabel')
-        .attr('dy', d => (nodeSize(d)) + 14)
-        .attr('opacity', d => Math.max(0, 1 - d._fade))
-        .text(d => {
-            if (d.id === meshMyId) return d.role || 'gateway';
-            if (!d._hasLinks && d._fade > 0) return d._fade >= 1 ? '' : 'lost';
-            return d.hops > 0 ? `${d.hops} hop${d.hops > 1 ? 's' : ''}` : '';
-        });
+        .attr('dy', d => nodeSize(d) + 29)
+        .text(d => nodeStatus(d));
 
     nodeSel.exit().remove();
 
@@ -1033,6 +929,17 @@ function meshD3Update() {
     } else {
         meshD3Tick();
     }
+}
+
+const ROLE_NAMES = { C: 'controller', R: 'relay', E: 'endpoint' };
+
+function isSilent(n) { return !!(n.silent || n.switchedOff); }
+
+function nodeStatus(n) {
+    if (n.switchedOff) return 'switched off';
+    if (n.silent) return `silent for ${Math.round((Date.now() - n.lastSeen) / 60000)} min`;
+    const role = ROLE_NAMES[n.role] || 'role unknown';
+    return n.id !== meshMyId && n.hops > 0 ? `${role}, ${n.hops} hop${n.hops > 1 ? 's' : ''}` : role;
 }
 
 function meshD3Tick() {
@@ -1051,16 +958,13 @@ function meshD3Tick() {
         const src  = typeof d.source === 'object' ? d.source : meshNodes.get(d.source);
         const tgt  = typeof d.target === 'object' ? d.target : meshNodes.get(d.target);
         if (!src || !tgt) return;
-        g.select('line')
+        g.selectAll('line')
             .attr('x1', src.x).attr('y1', src.y)
             .attr('x2', tgt.x).attr('y2', tgt.y);
         const mx = (src.x + tgt.x) / 2, my = (src.y + tgt.y) / 2;
         g.select('text.link-dbm')
             .attr('x', mx)
-            .attr('y', my - 9);
-        g.select('text.link-snr')
-            .attr('x', mx)
-            .attr('y', my + 9);
+            .attr('y', my);
     });
 
     // Update nodes
@@ -1068,42 +972,135 @@ function meshD3Tick() {
         .attr('transform', d => `translate(${d.x},${d.y})`);
 }
 
-function meshAnimLoop() {
-    // Animate particles each rAF frame
-    const particlesG = meshSvgRoot ? meshSvgRoot.select('.mesh-particles') : null;
-    if (particlesG) {
-        const now = Date.now();
-        // Remove expired particles
-        for (let i = meshParticles.length - 1; i >= 0; i--) {
-            const p = meshParticles[i];
-            const t = (now - p.born) / 700;
-            if (t >= 1) meshParticles.splice(i, 1);
-        }
+// ── messages on their way ───────────────────────────────────────────────────
+// A message is drawn hop by hop, much slower than it is. In the demo the way is recorded in the simulated radio
+// channel. With boards the gateway only knows the first hop of what it sends, so the shortest known way is drawn.
 
-        // Data join for SVG circles
-        const circles = particlesG.selectAll('circle.mesh-pkt').data(meshParticles, d => d.id);
+const HOP_MS = 550, TRAIL_MS = 2500, PULSE_MS = 1100;
+const PATH_COLORS = { out: '#0969DA', back: '#BC4C00', all: '#8250DF' };
+const meshPulses = [];
+const calmMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
-        circles.enter().append('circle')
-            .attr('class', 'mesh-pkt')
-            .attr('r', 5);
+/** `message`: { from, to, text, delivered, ms, hops: [[from, to, received, step], …], likely } */
+function showMessagePath(message) {
+    if (document.hidden || !message.hops.length) return;
+    const kind = message.to === 0 ? 'all' : message.to === meshMyId ? 'back' : 'out';
+    const steps = 1 + Math.max(...message.hops.map(hop => hop[3]));
+    // An answer starts when its question has arrived. If too much waits, it starts at once.
+    const now = Date.now(), before = meshParticles.at(-1);
+    let born = before ? Math.max(now, before.born + before.steps * HOP_MS) : now;
+    if (born - now > 6000) born = now;
+    meshParticles.push({ id: _particleId++, hops: message.hops, color: PATH_COLORS[kind], steps, born });
+    addPathLine(message, kind);
+}
 
-        particlesG.selectAll('circle.mesh-pkt').each(function(d) {
-            const t       = (now - d.born) / 700;
-            const srcNode = meshNodes.get(d.srcId);
-            const dstNode = meshNodes.get(d.dstId);
-            if (!srcNode || !dstNode) return;
-            const x = srcNode.x + (dstNode.x - srcNode.x) * t;
-            const y = srcNode.y + (dstNode.y - srcNode.y) * t;
-            d3.select(this)
-                .attr('cx', x).attr('cy', y)
-                .attr('fill', d.color)
-                .attr('opacity', 1 - t);
-        });
-
-        circles.exit().remove();
+function addPathLine(message, kind) {
+    const list = document.getElementById('meshPaths');
+    let way = '', at = null;
+    if (kind === 'all') way = `N${message.from} → ${new Set(message.hops.map(hop => hop[1])).size} nodes`;
+    else for (const [a, b, received] of message.hops) {
+        way += (a === at ? '' : `${way ? ', ' : ''}N${a}`) + (received ? ` → N${b}` : ` ✕ N${b}`);
+        at = received ? b : null;
     }
+    const line = document.createElement('li'), text = document.createElement('b'), details = document.createElement('span');
+    line.style.borderColor = PATH_COLORS[kind];
+    text.textContent = message.text.length > 26 ? message.text.slice(0, 25) + '…' : message.text;
+    details.textContent = way + (message.likely ? ' (likely way)' : message.delivered ? `, ${message.ms} ms` : ', lost');
+    line.append(text, details);
+    list.prepend(line);
+    while (list.children.length > 4) list.lastChild.remove();
+}
 
+/** The shortest known way over live links. */
+function meshWay(from, to) {
+    const next = new Map();
+    meshLinks.forEach((info, key) => { const [a, b] = key.split('-').map(Number); link(a, b, info); });
+    meshGraph.forEach((neighbors, a) => neighbors.forEach((info, b) => link(a, b, info)));
+    function link(a, b, info) {
+        if (info.missedAt != null) return;
+        for (const [x, y] of [[a, b], [b, a]]) next.set(x, (next.get(x) || new Set()).add(y));
+    }
+    const queue = [[from]], seen = new Set([from]);
+    while (queue.length) {
+        const way = queue.shift(), last = way.at(-1);
+        if (last === to) return way;
+        for (const n of next.get(last) || []) if (!seen.has(n)) { seen.add(n); queue.push([...way, n]); }
+    }
+    return [from, to];
+}
+
+const MANAGEMENT_PAYLOAD = /^(WELCOME:|O:|T:|CMD:ROUTING:)/;
+
+function showLikelyPath(from, to, text, firstHop = 0) {
+    if (device === _demoDevice || !to || MANAGEMENT_PAYLOAD.test(text)) return;
+    const way = firstHop && firstHop !== to ? [from, ...meshWay(firstHop, to)] : firstHop ? [from, to] : meshWay(from, to);
+    showMessagePath({ from, to, text, likely: true, hops: way.slice(1).map((node, i) => [way[i], node, true, i]) });
+}
+
+/** A ring around a node that sends its beacon. */
+function meshPulse(id) {
+    if (!document.hidden && !calmMotion.matches) meshPulses.push({ id: _particleId++, node: id, born: Date.now() });
+}
+
+function meshFollow(follow) {
+    meshFollows = follow;
+    document.getElementById('meshFit').hidden = follow;
+}
+
+/** Move the view a little towards the one that shows all nodes. */
+function meshFitView() {
+    const svg = document.getElementById('meshSvg'), w = svg.clientWidth, h = svg.clientHeight;
+    const nodes = [...meshNodes.values()].filter(n => !n.gone && Number.isFinite(n.x));
+    if (!w || nodes.length < 2) return;
+    const xs = nodes.map(n => n.x), ys = nodes.map(n => n.y);
+    const left = Math.min(...xs) - 70, right = Math.max(...xs) + 70, top = Math.min(...ys) - 45, bottom = Math.max(...ys) + 60;
+    // Room for the last messages, beside or above the nodes, and for the legend below them
+    const inset = w > 760 ? { left: 230, top: 0 } : { left: 0, top: 62 };
+    const legend = document.getElementById('meshLegend').offsetHeight + 8;
+    const freeW = w - inset.left, freeH = h - inset.top - legend;
+    const k = Math.max(0.3, Math.min(1.5, freeW / (right - left), freeH / (bottom - top)));
+    const goal = { k, x: inset.left + freeW / 2 - k * (left + right) / 2, y: inset.top + freeH / 2 - k * (top + bottom) / 2 };
+    const now = meshZoomTransform;
+    const move = part => now[part] + (goal[part] - now[part]) * 0.12;
+    if (Math.abs(goal.x - now.x) + Math.abs(goal.y - now.y) + 300 * Math.abs(goal.k - now.k) < 1) return;
+    d3.select(svg).call(meshZoom.transform, d3.zoomIdentity.translate(move('x'), move('y')).scale(move('k')));
+}
+
+function meshAnimLoop() {
     requestAnimationFrame(meshAnimLoop);
+    if (!meshSvgRoot || !document.getElementById('meshSvg').clientWidth) return;
+    if (meshFollows) meshFitView();
+    const now = Date.now(), trails = [], dots = [], losses = [];
+    for (let i = meshParticles.length - 1; i >= 0; i--) {
+        const p = meshParticles[i];
+        if (now > p.born + p.steps * HOP_MS + TRAIL_MS) { meshParticles.splice(i, 1); continue; }
+        p.hops.forEach(([a, b, received, step], number) => {
+            const from = meshNodes.get(a), to = meshNodes.get(b), t = (now - p.born) / HOP_MS - step;
+            if (!from || !to || t < 0) return;
+            const id = `${p.id}-${number}`, reach = received ? Math.min(t, 1) : Math.min(t, 0.5);
+            const x = from.x + (to.x - from.x) * reach, y = from.y + (to.y - from.y) * reach;
+            const color = received ? p.color : '#CF222E';
+            const opacity = Math.min(1, Math.max(0, (p.born + p.steps * HOP_MS + TRAIL_MS - now) / TRAIL_MS));
+            trails.push({ id, x1: from.x, y1: from.y, x2: x, y2: y, color, opacity: 0.45 * opacity });
+            if (received && t < 1 && !calmMotion.matches) dots.push({ id, x, y, color });
+            if (!received && t > 0.5) losses.push({ id, x, y, opacity });
+        });
+    }
+    for (let i = meshPulses.length - 1; i >= 0; i--) if (now - meshPulses[i].born > PULSE_MS) meshPulses.splice(i, 1);
+    const pulses = meshPulses.filter(p => meshNodes.has(p.node));
+
+    const back = meshSvgRoot.select('.mesh-trails'), front = meshSvgRoot.select('.mesh-particles');
+    back.selectAll('line').data(trails, d => d.id).join('line').attr('stroke-width', 7).attr('stroke-linecap', 'round')
+        .attr('x1', d => d.x1).attr('y1', d => d.y1).attr('x2', d => d.x2).attr('y2', d => d.y2)
+        .attr('stroke', d => d.color).attr('opacity', d => d.opacity);
+    back.selectAll('circle').data(pulses, d => d.id).join('circle').attr('fill', 'none').attr('stroke-width', 1.5)
+        .attr('cx', d => meshNodes.get(d.node).x).attr('cy', d => meshNodes.get(d.node).y)
+        .attr('stroke', d => roleColor(meshNodes.get(d.node).role))
+        .attr('r', d => 20 + 26 * (now - d.born) / PULSE_MS).attr('opacity', d => 0.6 * (1 - (now - d.born) / PULSE_MS));
+    front.selectAll('circle').data(dots, d => d.id).join('circle').attr('class', 'mesh-pkt').attr('r', 8)
+        .attr('cx', d => d.x).attr('cy', d => d.y).attr('fill', d => d.color);
+    front.selectAll('text').data(losses, d => d.id).join('text').text('✕').attr('class', 'mesh-loss')
+        .attr('x', d => d.x).attr('y', d => d.y).attr('opacity', d => d.opacity);
 }
 
 function meshAddOrUpdate(id, hops, rssi, snr, role) {
@@ -1115,15 +1112,15 @@ function meshAddOrUpdate(id, hops, rssi, snr, role) {
         const angle = Math.random() * Math.PI * 2;
         const dist  = 100 + hops * 80 + Math.random() * 30;
         meshNodes.set(id, {
-            id, hops, rssi, snr, msgCount: 1, role: role || '?', stale: false,
+            id, hops, rssi, snr, msgCount: 1, role: role || '?',
             x: cx + Math.cos(angle) * dist,
             y: cy + Math.sin(angle) * dist,
-            vx: 0, vy: 0, lastSeen: Date.now(), _lastDirect: Date.now(), _wasLinked: false, pinned: false
+            vx: 0, vy: 0, lastSeen: Date.now(), pinned: false
         });
     } else {
         const n = meshNodes.get(id);
         n.hops = hops; n.rssi = rssi; n.snr = snr;
-        n.msgCount++; n.lastSeen = Date.now(); n.stale = false;
+        n.msgCount++; n.lastSeen = Date.now();
         if (role) n.role = role;
     }
 
@@ -1142,29 +1139,17 @@ function updateMeshNodeList() {
     meshNodes.forEach(n => {
         if (n.id === meshMyId) return;
         const age      = Math.round((now - n.lastSeen) / 1000);
-        const hasLinks = n._hasLinks;
-        const fade     = n._fade || 0;
-        const gone     = fade >= 1;
+        if (n.gone) return;
         const color    = roleColor(n.role);
         const el       = document.createElement('div');
-        el.className = 'mesh-node-row' + (fade > 0 ? ' stale-row' : '') + (gone ? ' gone-row' : '');
+        el.className = 'mesh-node-row' + (isSilent(n) ? ' stale-row' : '');
         const roleLabel = n.role && n.role !== '?' ? ` ${n.role}` : '';
-        let meta;
-        if (gone) {
-            meta = `lost · ${age}s ago`;
-        } else if (!hasLinks) {
-            meta = `no links · ${age}s ago`;
-        } else if (n.hops === 0) {
-            meta = `${n.rssi} dBm · ${age}s ago`;
-        } else {
-            meta = `${n.hops} hop${n.hops > 1 ? 's' : ''} · ${age}s ago`;
-        }
-        const opacity = gone ? 0.25 : (fade > 0 ? Math.max(0.4, 1 - fade) : 1);
+        const meta = n.switchedOff ? 'switched off' : n.silent ? `silent · ${age}s ago`
+            : (n.hops > 0 ? `${n.hops} hop${n.hops > 1 ? 's' : ''} · ` : '') + `${age}s ago`;
         // The role is text from the radio as well.
         const name = document.createElement('span');
         name.className = 'mesh-node-id';
         name.style.color = color;
-        name.style.opacity = opacity;
         name.textContent = `N${n.id}${roleLabel}`;
         const details = document.createElement('span');
         details.className = 'mesh-node-meta';
@@ -1219,8 +1204,6 @@ function handleMeshInfo(data) {
         if (gw) {
             gw.role = role;
             gw.lastSeen = Date.now();
-            gw.stale = false;
-            gw.gone = false;
             meshD3Update();
         }
         return;
@@ -1240,7 +1223,7 @@ function handleMeshInfo(data) {
         meshNodes.set(meshMyId, oldNode);
     } else {
         meshNodes.set(meshMyId, {
-            id: meshMyId, role: role, hops: 0, rssi: 0, snr: 0, msgCount: 0, stale: false,
+            id: meshMyId, role: role, hops: 0, rssi: 0, snr: 0, msgCount: 0,
             x: cx, y: cy, fx: cx, fy: cy,
             vx: 0, vy: 0, lastSeen: Date.now()
         });
@@ -1292,10 +1275,7 @@ function handleMeshRx(data) {
         if (nd) {
             nd.rssi = rssi;
             nd.snr = snr;
-            nd.lastSeen = Date.now();
-            nd._disconnectedSince = null;
-            nd.stale = false;
-            nd.gone = false;
+            nd.lastSeen = nd.lastHeard = Date.now();
         }
     }
 
@@ -1310,14 +1290,7 @@ function handleMeshRx(data) {
         if (ex) { ex.rssi = rssi; ex.snr = snr; }
     }
 
-    // Particle from src to my node
-    meshParticles.push({
-        id: _particleId++,
-        srcId: src,
-        dstId: meshMyId,
-        color: linkQualityColor(rssi, snr),
-        born: Date.now()
-    });
+    showLikelyPath(src, meshMyId, payload, hops === 0 ? meshMyId : 0);
 
     const hopStr = hops === 0 ? 'direct' : `over ${hops} relay${hops > 1 ? 's' : ''}`;
     addMeshLog(`N${src} [${hopStr}] RSSI:${rssi} SNR:${snr}  "${payload}"`, 'rx');
@@ -1331,6 +1304,7 @@ function handleMeshTx(data) {
     const payload = parts.slice(5).join('|');
     const dstLabel = dst === '0' ? '→ all' : `→ N${dst}`;
     addMeshLog(`→ TX [${dstLabel}] "${payload}"`, 'tx');
+    showLikelyPath(meshMyId, parseInt(dst), payload, parseInt(parts[2]));
     if (isControlPayload(payload)) {
         log(`mesh_tx ctrl ${dstLabel} "${payload}"`);
     }
@@ -1566,15 +1540,8 @@ function updateRoutingModeButtons(mode) {
 
 function updateMeshMode(mode) {
     mode = parseInt(mode);
-    if (!_MESH_MODE_STALE[mode]) return;
-    _meshMode = mode;
-    const t = _MESH_MODE_STALE[mode];
-    STALE_TIMEOUT_MS   = t.grey;
-    LINK_FADE_START_MS = t.grey;
-    LINK_FADE_END_MS   = t.gone;
-    NODE_FADE_END_MS   = t.node;
-    const names = {1:'ACTIVE', 2:'NORMAL', 3:'QUIET'};
-    addMeshLog(`beacon_mode: ${names[mode] || mode} (grey@${t.grey/1000}s gone@${t.gone/1000}s)`, 'rt');
+    if (!(mode >= 1 && mode <= 3)) return;
+    addMeshLog(`the gateway sends a beacon every ${[5, 10, 30][mode - 1]} s`, 'rt');
 }
 
 // ── SF control ──────────────────────────────────────────────────────────────
@@ -1706,7 +1673,13 @@ async function _serialReadLoop(reader) {
                 if (mH) _serialMeshNeighbor(parseInt(mH[1]), parseInt(mH[3]), parseFloat(mH[4]), mH[2]);
                 // RX T: "RX T from N1 seq=44 nbrs=1" — topology source is alive
                 const mT = parsed.match(/^RX T from N(\d+)/);
-                if (mT) meshMarkDirectNode(parseInt(mT[1]), 0, null, null, 1);
+                if (mT) {
+                    const source = parseInt(mT[1]);
+                    meshEnsureTopologyNode(source);
+                    if (meshNodes.has(source)) meshNodes.get(source).lastSeen = Date.now();
+                }
+                const mRole = parsed.match(/^MESH_ROLE:(\d+)\|(\w)/);
+                if (mRole) _serialMeshUpdateRole(parseInt(mRole[1]), mRole[2]);
 
                 // RX WELCOME: role learned from welcome (unchanged print)
                 const mW = parsed.match(/RX WELCOME from N(\d+)\s+role=(\w)/);
@@ -1756,8 +1729,8 @@ async function _serialReadLoop(reader) {
                     if (!meshGraph.has(nb)) meshGraph.set(nb, new Map());
                     meshGraph.get(na).set(nb, { rssi: r, snr: s, lastActive: Date.now(), missedAt: null });
                     meshGraph.get(nb).set(na, { rssi: r, snr: s, lastActive: Date.now(), missedAt: null });
-                    meshEnsureTopologyNode(na, 1);
-                    meshEnsureTopologyNode(nb, 1);
+                    meshEnsureTopologyNode(na);
+                    meshEnsureTopologyNode(nb);
                     meshD3Update();
                 }
                 } catch (err) {
@@ -1812,8 +1785,6 @@ function _serialMeshSetId(id, role) {
         const n = meshNodes.get(id);
         if (n) {
             n.lastSeen = Date.now();
-            n.stale = false;
-            n.gone = false;
             if (role != null) n.role = role;
             meshD3Update();
         }
@@ -1826,8 +1797,6 @@ function _serialMeshSetId(id, role) {
         if (n) {
             n.role = _serialMyRole;
             n.lastSeen = Date.now();
-            n.stale = false;
-            n.gone = false;
             meshD3Update();
         }
         if (n && meshMyId === id) return;
@@ -1836,7 +1805,7 @@ function _serialMeshSetId(id, role) {
     if (writeChar) return; // BLE active — it owns the viz
     meshMyId = id;
     document.getElementById('meshMyNodeId').innerText = `N${id}`;
-    meshNodes.clear(); meshLinks.clear(); meshParticles.length = 0;
+    meshNodes.clear(); meshLinks.clear(); meshGraph.clear(); meshParticles.length = 0;
     meshMsgCount = 0;
     document.getElementById('meshMsgCount').innerText = '0';
     document.getElementById('meshNodeCount').innerText = '0';
@@ -1844,7 +1813,7 @@ function _serialMeshSetId(id, role) {
     const cx = svgEl ? svgEl.clientWidth / 2 : 300;
     const cy = svgEl ? svgEl.clientHeight / 2 : 200;
     meshNodes.set(id, { id, hops: 0, rssi: 0, snr: 0, msgCount: 0,
-        role: _serialMyRole, stale: false,
+        role: _serialMyRole,
         x: cx, y: cy, fx: cx, fy: cy, vx: 0, vy: 0, lastSeen: Date.now() });
     meshD3Update();
     log(`serial node: N${id}  role=${_serialMyRole}`);
@@ -1909,9 +1878,6 @@ function _serialMeshData(src, ttl, rssi, snr) {
             n.rssi = rssi;
             if (snr != null) n.snr = snr;
             n.lastSeen = Date.now();
-            n._disconnectedSince = null;
-            n.stale = false;
-            n.gone = false;
         }
     }
     meshMsgCount++;
@@ -2385,7 +2351,6 @@ let _ctlMapW = 780, _ctlMapH = 560, _ctlMapReady = false;
 const CTL_VIEW_W = 780;
 const CTL_VIEW_H = 560;
 const CTL_GRID = 40;
-const CTL_FRESH_ENDPOINT_MS = STALE_TIMEOUT_MS;
 const CTL_SIM_FPS = 60;
 let _waypoints  = [];         // pending world targets: {x,y,bearing,distance,speed}
 let _ctlTrail   = [];         // completed simulated segments
@@ -2417,13 +2382,13 @@ function initControlTab() {
     _updateControlLock();
 }
 
-/** The role is only known of nodes that the gateway hears itself. An endpoint further away has an unknown role. */
+/** Boards with older firmware do not report the role of a node that the gateway does not hear itself. */
 function _ctlMayBeEndpoint(node) {
     return ['E', '?', ''].includes((node.role || '').toUpperCase());
 }
 
 function _ctlNodeIsFresh(node) {
-    return !!(node && (Date.now() - (node.lastSeen || 0)) <= CTL_FRESH_ENDPOINT_MS);
+    return !!(node && (Date.now() - (node.lastSeen || 0)) <= NODE_SILENT_MS);
 }
 
 function updateControlDstSelect() {
@@ -2441,7 +2406,10 @@ function updateControlDstSelect() {
         opt.textContent = `N${n.id}` + (n.role === 'E' ? '' : ' (role not known yet)');
         sel.appendChild(opt);
     });
-    if ([...sel.options].some(o => o.value === cur)) sel.value = cur;
+    const endpoints = [...meshNodes.values()].filter(n => n.role === 'E');
+    const offered = value => [...sel.options].some(o => o.value === value);
+    if (cur !== '0' && offered(cur)) sel.value = cur;
+    else if (endpoints.length === 1 && offered(String(endpoints[0].id))) sel.value = String(endpoints[0].id);
     else sel.value = '0';
     _updateControlLock();
 }

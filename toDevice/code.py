@@ -61,7 +61,9 @@ def handle_command(command, mesh):
         return
     if command == "NEIGHBORS":
         for nid, nb in mesh.neighbors.items():
-            mesh.notify("MESH_NB:{0}|{1}|{2:.1f}".format(nid, nb["rssi"], nb["snr"]))
+            mesh.notify("MESH_NB:{0}|{1}|{2:.1f}|{3}".format(nid, nb["rssi"], nb["snr"], nb["role"]))
+        for nid, role in mesh.topo_tracker.roles.items():
+            mesh.notify("MESH_ROLE:{0}|{1}".format(nid, role))
         return
     if command == "TOPOLOGY":
         edges = mesh.topo_tracker.edges()
@@ -83,10 +85,12 @@ def handle_command(command, mesh):
     if command.startswith("PARROT:"):
         mesh.notify("MESH_PARROT:{0}".format(command[7:])); return
     if command.startswith("TOPO:"):
+        mesh.set_topology_reports(command[5:])
         mesh.send_data(0, command); return
     if command.startswith("SF:"):
         mesh.set_sf(command[3:]); return
     if command.startswith("MODE:"):
+        mesh.set_mode(command[5:])
         mesh.send_data(0, command); return
     if command.startswith("ROUTING:"):
         try:

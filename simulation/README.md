@@ -20,13 +20,17 @@ driver `toDevice/sx1262.py`. Only the clock, the random numbers, and the SPI chi
 With three nodes at desk distance, the simulated firmware behaves as the boards in the report did: a node is
 known in less than 10 s, and an answer over one hop takes 117 ms (report: below 200 ms).
 
+The two sections on the size of the network and on the failure of a relay examine the firmware as submitted and the options
+that were added to it (commit `ecf8566`). The section [Stability](#stability) describes faults that were found and
+repaired afterwards.
+
 Node 1 is the controller. After 300 s, in which the nodes find their routes, it sends a short message every 5 s
 to each of the other nodes in turn. The networks are random, with about 1.5 km² for each node, and each node can be
 reached over five hops or fewer. Every method runs in the same networks.
 
 | Method | Description |
 |---|---|
-| signal | firmware as submitted, routing by signal strength (default) |
+| signal | firmware as submitted, routing by signal strength |
 | hops | firmware as submitted, routing by number of hops |
 | confirmed | `HOP_CONFIRM`: each hop is confirmed, repeated up to three times, then sent over another neighbour |
 | reliable | confirmed, and `LINK_MARGIN`: links close to the limit of the range are avoided |
@@ -80,6 +84,35 @@ In 14 networks of 12 nodes, the first relay of a working path was switched off, 
 
 Networks count only if every method had a working path before the failure, which excludes 10 of 24.
 
+### Stability
+
+Nodes that were switched on disappeared from the map of the dashboard, and messages were lost although a way existed.
+`stability.py` reproduces this with four small networks and two events, and compares the firmware before and after the repair:
+
+| Case | Measure | Before | After |
+|---|---|---|---|
+| Desk, 4 nodes | beacons lost at the controller | 36 % | 2 % |
+| | longest time without a beacon of a node | 190 s | 59 s |
+| Chain, 4 nodes | beacons lost | 19 % | 3 % |
+| Demo, 6 nodes | beacons lost | 44 % | 5 % |
+| | longest time without a beacon of a node | 260 s | 72 s |
+| Weak links, 5 nodes | beacons lost | 29 % | 4 % |
+| | messages delivered | 93 % | 100 % |
+| Direct link breaks, a relay hears both | messages delivered in the next 4 minutes | 63 % | 100 % |
+| Node starts again | its next 12 messages delivered | 51 % | 100 % |
+
+Five faults caused this:
+
+1. **Beacons at the same moment.** The nodes changed their beacon mode in the same second and then sent at equal intervals, so
+   the same beacons covered each other every time. The intervals are now partly random, and a node listens first.
+2. **No quiet network.** Every beacon of the controller woke all nodes from the QUIET mode, which started the cycle again
+   every two minutes. Now only a controller that does not know the node wakes it.
+3. **Old routes.** A route over a broken link was kept for up to three minutes, although a fresh one was known. An unconfirmed
+   route now gives way after 45 s, and `HOP_CONFIRM`, which is now switched on, leaves it after three attempts.
+4. **New messages taken for old ones.** A node counts its messages from 1 after a restart, and the others remembered these
+   numbers. They now also compare the content and forget a number after 60 s.
+5. **Short memory.** Reports of distant nodes expired after 30 s, the interval at which quiet nodes send them.
+
 ### Cost of the protection
 
 With a [key](../docs/protocol.md#protection-with-a-key-optional), every packet is nine bytes longer. A command for the
@@ -97,8 +130,8 @@ the longer packets reduce the delivery.
 
 ## Limits
 
-- `HOP_CONFIRM`, `LINK_MARGIN` and the key are switched off by default. They passed the simulation and the tests in `tests/`,
-  and were not run on boards.
+- The repairs described under Stability, `HOP_CONFIRM`, `LINK_MARGIN` and the key passed the simulation and the tests in
+  `tests/`, and were not run on boards. `LINK_MARGIN` and the key are switched off by default.
 - The model does not contain the time that CircuitPython needs for calculations and for collecting garbage,
   other senders in the band, or obstacles.
 - The differences between confirmed, reliable, and calm are smaller than the variation between the networks.
@@ -112,6 +145,8 @@ python simulation/experiments.py size       # about 15 minutes with three proces
 python simulation/experiments.py failure    # about 4 minutes
 python simulation/experiments.py key        # about 1 minute
 python simulation/record.py                 # recording for the demonstration on the website
+python simulation/stability.py                       # about 10 seconds
+python simulation/stability.py folder/of/another/version   # the same cases with its firmware
 python tests/test_hop_confirm.py
 ```
 

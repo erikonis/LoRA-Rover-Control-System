@@ -67,9 +67,15 @@ ROUTE_AD_INTERVAL_S = 30.0
 EXPIRE_INTERVAL_S = 30.0
 NEIGHBOR_EXPIRE_S = 120.0
 ROUTE_EXPIRE_S    = 90.0
-TOPOLOGY_EXPIRE_S = 30.0
+TOPOLOGY_EXPIRE_S = 90.0  # three beacons of a node in QUIET mode, which sends one every 30 s
 
 CACHE_SIZE    = 60
+CACHE_AGE_S   = 60.0  # A node counts its packets from a new number after a restart. Its old numbers must be forgotten.
+ROUTE_STALE_S = 45.0  # a route that was not confirmed for this long gives way to any fresh one
+
+# Nodes that send their beacons at the same moment, again and again, never hear each other.
+BEACON_JITTER = 0.3   # each interval is shortened by a random part of up to this share
+MODE_SPREAD_S = 3.0   # the first beacon after a change of the mode, which many nodes make at once, waits up to this long
 DTN_TTL_S     = 30.0
 DTN_RETRY_S   = 3.0
 DTN_QUEUE_MAX = 16
@@ -85,7 +91,7 @@ ROUTING_MODE         = 2  # 1=HOP_FIRST, 2=RSSI_FIRST (default)
 _ROUTING_RSSI_PER_HOP = {1: 200, 2: 20}  # mode 2: need 20dB/hop advantage to prefer extra hop
 
 # ── Reliable delivery (follow-up, evaluated in simulation only) ───────────────
-# Both options are off, which is the firmware tested on the boards. See simulation/README.md.
+# Both were evaluated in simulation only, see simulation/README.md. The firmware tested on the boards is the tag `submitted`.
 # LINK_MARGIN: a link close to the demodulation limit counts as several extra hops.
 # HOP_CONFIRM: every hop of a unicast packet is confirmed. The sender hears the next node
 # forward the packet; the last node answers with "A:<src>:<mid>", which older firmware ignores.
@@ -94,10 +100,10 @@ _ROUTING_RSSI_PER_HOP = {1: 200, 2: 20}  # mode 2: need 20dB/hop advantage to pr
 LINK_MARGIN        = False
 WEAK_LINK_DBM      = -118    # 6 dB above the limit of SF7 at 125 kHz
 WEAK_LINK_PENALTY  = 60      # the cost of three hops in routing mode 2
-HOP_CONFIRM        = False
+HOP_CONFIRM        = True    # all boards of a network need the same setting
 HOP_CONFIRM_S      = 0.7     # longest wait for the confirmation of one hop
 HOP_TRIES          = 3       # transmissions to the same neighbour
-HOP_AVOID_S        = 30.0    # time without new packets over a neighbour that did not answer
+HOP_AVOID_S        = 30.0    # time without new packets over a neighbour that did not answer, unless it is heard again
 _NOT_CONFIRMED     = ("WELCOME:", "O:", "T:", "CMD:ROUTING:")  # management packets
 
 RELAY_JITTER_MIN_S = 0.05
@@ -203,10 +209,11 @@ class DataPacket:
         self.ttl = int(ttl); self.payload = str(payload)
 
 class TopologyPacket:
-    __slots__ = ("src", "seq", "neighbors")
-    def __init__(self, src, seq, neighbors):
+    __slots__ = ("src", "seq", "neighbors", "roles")
+    def __init__(self, src, seq, neighbors, roles=None):
         self.src = int(src); self.seq = int(seq) & 0xFF
         self.neighbors = dict(neighbors)  # {node_id: (rssi, snr)} or legacy {node_id: rssi}
+        self.roles = dict(roles or {})    # {node_id: role}
 
 class OrientationPacket:
     __slots__ = ("src", "dst", "seq", "routes")
@@ -241,9 +248,10 @@ class PacketCodec:
             int(src), int(dst), int(next_hop), int(mid) & 0xFF,
             int(ttl), str(payload)).encode("utf-8")
 
-    def encode_topology(self, src, seq, neighbors):
+    def encode_topology(self, src, seq, neighbors, roles=None):
         # Returns a string payload for use inside a D packet
-        # Format: T:<src>:<seq>:<nid1>,<rssi1>,<snr1>;<nid2>,<rssi2>,<snr2>;...
+        # Format: T:<src>:<seq>:<nid1>,<rssi1>,<snr1>[,<role1>];<nid2>,<rssi2>,<snr2>[,<role2>];...
+        # Older firmware ignores the role.
         header = "T:{0}:{1}".format(int(src), int(seq) & 0xFF)
         parts = []
         for n, val in sorted(neighbors.items()):
@@ -251,7 +259,9 @@ class PacketCodec:
                 rssi, snr = val
             else:
                 rssi, snr = val, 0.0
-            parts.append("{0},{1},{2:.1f}".format(int(n), int(rssi), float(snr)))
+            entry = "{0},{1},{2:.1f}".format(int(n), int(rssi), float(snr))
+            role = (roles or {}).get(n, "?")
+            parts.append(entry if role == "?" else entry + "," + role)
         return header + ":" + ";".join(parts) if parts else header + ":*"
 
     def encode_orientation(self, src, dst, seq, routes):
@@ -263,11 +273,11 @@ class PacketCodec:
 
     def _decode_topology(self, payload):
         # Decode a T: payload string extracted from a D packet
-        # Format: nid,rssi,snr  or legacy: nid,rssi
+        # Format: nid,rssi,snr,role  or legacy: nid,rssi,snr  or nid,rssi
         rest = payload[2:].split(":", 2)
         if len(rest) < 2: raise PacketDecodeError("bad TOPOLOGY")
         src = int(rest[0]); seq = int(rest[1])
-        neighbors = {}
+        neighbors = {}; roles = {}
         if len(rest) > 2 and rest[2] != "*":
             for item in rest[2].split(";"):
                 item = item.strip()
@@ -277,7 +287,8 @@ class PacketCodec:
                 rssi = int(parts[1])
                 snr = float(parts[2]) if len(parts) > 2 else 0.0
                 neighbors[int(nid)] = (rssi, snr)
-        return TopologyPacket(src, seq, neighbors)
+                if len(parts) > 3 and parts[3]: roles[int(nid)] = parts[3]
+        return TopologyPacket(src, seq, neighbors, roles)
 
     def _decode_orientation(self, payload):
         # Decode an O: payload string extracted from a D packet
@@ -336,13 +347,17 @@ class PacketCodec:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 class DedupCache:
-    def __init__(self, capacity=60):
-        self.capacity = int(capacity); self._items = []
+    def __init__(self, capacity=60, max_age_s=CACHE_AGE_S):
+        self.capacity = int(capacity); self.max_age_s = float(max_age_s)
+        self._items = []  # [(key, time)], the oldest first
 
-    def seen(self, key): return key in self._items
+    def seen(self, key):
+        oldest = time.monotonic() - self.max_age_s
+        while self._items and self._items[0][1] < oldest: self._items.pop(0)
+        return any(item[0] == key for item in self._items)
 
     def mark(self, key):
-        self._items.append(key)
+        self._items.append((key, time.monotonic()))
         while len(self._items) > self.capacity: self._items.pop(0)
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -381,6 +396,8 @@ class NeighborTable:
         """Return {node_id: (rssi, snr)} for mode-transition diff and topology encoding."""
         return {nid: (item["rssi"], item["snr"]) for nid, item in self._items.items()}
 
+    def roles(self): return {nid: item["role"] for nid, item in self._items.items()}
+
     def changed_since(self, prev_snapshot, rssi_thresh=6):
         """Return True if the neighbor set or RSSI values changed significantly."""
         cur = self.snapshot()
@@ -411,7 +428,7 @@ class RouteTable:
         rssi = int(link_rssi) if link_rssi is not None else -999
         cur = self._items.get(dest)
         improved = False
-        if cur is None:
+        if cur is None or float(now_s) - cur["seen"] > ROUTE_STALE_S:
             improved = True
         else:
             new_score = _route_score(total_hops, rssi, self.rssi_per_hop)
@@ -651,17 +668,17 @@ class MeshNetwork:
         self.data_cache  = DedupCache(CACHE_SIZE)
         self.route_cache = DedupCache(CACHE_SIZE)
         self.topo_tracker = TopologyTracker(cache_size=CACHE_SIZE, expire_s=TOPOLOGY_EXPIRE_S)
-        self.msg_id = 0; self.route_mid = 0
+        # Others may still remember the numbers from before a restart.
+        self.msg_id = random.randint(0, 255); self.route_mid = random.randint(0, 255)
         now = time.monotonic()
-        h, r, t = MODE_INTERVALS[MODE_BOOT]
+        h, r, _t = MODE_INTERVALS[MODE_BOOT]
         self._last_hello  = now - h
         self._last_route  = now - r + ROUTE_TX_OFFSET_S
-        self._last_topo   = now - t + TOPO_TX_OFFSET_S
         self._last_expire = now
         self._last_mgmt_tx = now - MGMT_TX_GAP_S
-        self._topo_urgent = False
+        self._topo_due = None           # a report was asked for, at this time
         self._last_topo_snapshot = {}   # for event-driven topology: skip if unchanged
-        self._last_topo_sent = 0        # timestamp of last topology TX (for max-interval fallback)
+        self._last_topo_sent = now - TOPO_MIN_GAP_S        # timestamp of last topology TX (for max-interval fallback)
         # Adaptive mode state
         self._mode = MODE_BOOT
         self._boot_start = now
@@ -800,7 +817,10 @@ class MeshNetwork:
         # Piggyback neighbour RSSI list so every hello carries a mini topology report.
         nb = {nid: val for nid, val in self.neighbors.snapshot().items()
               if (val[0] if isinstance(val, tuple) else val) > -999}
-        ok = self.radio.send(self.codec.encode_hello(self.node_id, r, sf, neighbors=nb))
+        packet = self.codec.encode_hello(self.node_id, r, sf, neighbors=nb)
+        # Listen first, so that the beacon does not cover another packet. The check can report a busy channel
+        # by mistake, and a node without beacons is lost for the others, so in the end it is sent anyway.
+        ok = self.radio.send(packet, use_lbt=True) or self.radio.send(packet)
         if ok:
             log_event("TX_H", "N{0}|{1}|SF{2}".format(self.node_id, r, sf))
         else:
@@ -818,8 +838,13 @@ class MeshNetwork:
         return ok
 
     def _next_hop_for(self, dst, tried=()):
+        nh = self._best_next_hop(dst, set(self._avoid) | set(tried))
+        # A neighbour that did not answer lately is better than none.
+        if nh is None and self._avoid: nh = self._best_next_hop(dst, set(tried))
+        return nh
+
+    def _best_next_hop(self, dst, avoid):
         dst = int(dst)
-        avoid = set(self._avoid) | set(tried)
         nh = self.routes.next_hop(dst)
         if nh is not None and nh not in avoid:
             return nh
@@ -853,7 +878,7 @@ class MeshNetwork:
 
     def send_data(self, dst, payload, allow_dtn=True, use_lbt=True):
         self.msg_id = (self.msg_id + 1) & 0xFF
-        self.data_cache.mark((self.node_id, self.msg_id))
+        self.data_cache.mark(_packet_key(self.node_id, self.msg_id, payload))
         next_hop = 0 if int(dst) == 0 else self._next_hop_for(dst)
         pkt = DataPacket(self.node_id, int(dst), next_hop or 0,
                          self.msg_id, TTL_DEFAULT, payload)
@@ -945,7 +970,8 @@ class MeshNetwork:
         # Only include directly-heard neighbors (real RSSI from radio, not -999 placeholders)
         neighbors = {nid: val for nid, val in self.neighbors.snapshot().items()
                      if (val[0] if isinstance(val, tuple) else val) > -999}
-        payload = self.codec.encode_topology(self.node_id, self._topo_seq, neighbors)
+        payload = self.codec.encode_topology(self.node_id, self._topo_seq, neighbors,
+                                             self.neighbors.roles())
         # Topology is already staggered by the scheduler. Do not run it through
         # CAD/LBT because false busy readings can suppress every report silently.
         ok = self.send_data(0, payload, allow_dtn=False, use_lbt=False)
@@ -981,31 +1007,39 @@ class MeshNetwork:
         self._stable_periods = 0
         # _unstable_periods intentionally NOT reset — persists through elevations
         # so that two consecutive instability checks still escalate to ACTIVE.
-        h, r, t = MODE_INTERVALS[mode]
-        now = time.monotonic()
+        h, r, _t = MODE_INTERVALS[mode]
+        now = time.monotonic() + random.uniform(0.0, MODE_SPREAD_S)
         self._last_hello = now - h
         self._last_route = now - r + ROUTE_TX_OFFSET_S
-        self._last_topo  = now - t + TOPO_TX_OFFSET_S
         self.routes.rssi_margin_db = _MODE_RSSI_MARGIN.get(mode, ROUTE_RSSI_MARGIN_DB)
         log_event("MODE", "{0}→{1}".format(old, self._mode_name()))
         self.notify("MESH_MODE:{0}".format(mode))
 
-    def _topo_interval(self):
-        _, _, t_int = MODE_INTERVALS[self._mode]
-        return _cfg['topo_interval'] if _cfg['topo_interval'] > 0 else t_int
+    def set_mode(self, name):
+        """A mode chosen by the user, for this node."""
+        modes = {"QUIET": MODE_QUIET, "NORMAL": MODE_NORMAL, "ACTIVE": MODE_ACTIVE}
+        if name in modes: self._set_mode(modes[name])
+        else: print("MODE: bad value ({0})".format(name))
+
+    def set_topology_reports(self, cmd):
+        if cmd == "ON":
+            _cfg['report_topo'] = True; print("TOPO: reporting ON")
+        elif cmd == "OFF":
+            _cfg['report_topo'] = False; print("TOPO: reporting OFF")
+        elif cmd.startswith("INTERVAL:"):
+            try:
+                _cfg['topo_interval'] = int(cmd[9:])
+                print("TOPO: interval={0}s".format(_cfg['topo_interval']))
+            except ValueError:
+                print("TOPO: bad interval")
 
     def _schedule_topology_report(self, now=None, delay_s=None):
+        """Ask for a report soon, but not within TOPO_MIN_GAP_S after the last one."""
         if now is None: now = time.monotonic()
-        if (now - self._last_topo_sent) < TOPO_MIN_GAP_S:
-            return
         if delay_s is None:
             delay_s = TOPO_TX_OFFSET_S + random.uniform(0.0, 0.75)
-        topo_int = self._topo_interval()
-        current_due = self._last_topo + topo_int
-        requested_due = float(now) + float(delay_s)
-        if requested_due < current_due:
-            self._last_topo = requested_due - topo_int
-        self._topo_urgent = True
+        due = max(float(now) + float(delay_s), self._last_topo_sent + TOPO_MIN_GAP_S)
+        if self._topo_due is None or due < self._topo_due: self._topo_due = due
 
     def set_routing_mode(self, mode):
         """Switch routing metric. 1=HOP_FIRST, 2=RSSI_FIRST. Takes effect immediately."""
@@ -1108,24 +1142,23 @@ class MeshNetwork:
             topo_changed = self.neighbors.changed_since(self._last_topo_snapshot, TOPO_CHANGE_RSSI_DB)
             topo_overdue = (now - self._last_topo_sent) >= topo_int
             topo_cooldown_ok = (now - self._last_topo_sent) >= TOPO_MIN_GAP_S
-            if self._topo_urgent or (topo_changed and topo_overdue and topo_cooldown_ok):
-                self._last_topo = now
+            topo_asked = self._topo_due is not None and now >= self._topo_due
+            if topo_asked or (topo_changed and topo_overdue and topo_cooldown_ok):
                 self._last_mgmt_tx = now
-                self._topo_urgent = False
+                self._topo_due = None
                 if self.send_topology_report():
                     self._last_topo_snapshot = self.neighbors.snapshot()
                     self._last_topo_sent = now
             elif now - self._last_hello >= h_int:
-                self._last_hello = now
+                self._last_hello = now - h_int * random.uniform(0.0, BEACON_JITTER)
                 self._last_mgmt_tx = now
                 self.send_hello(role=self.role)
             elif now - self._last_route >= r_int:
-                self._last_route = now
+                self._last_route = now - r_int * random.uniform(0.0, BEACON_JITTER)
                 self._last_mgmt_tx = now
                 self.send_route_ad()
             elif topo_overdue and topo_cooldown_ok:
                 # Max interval fallback — send even if unchanged, then reset timer
-                self._last_topo = now
                 self._last_mgmt_tx = now
                 if self.send_topology_report():
                     self._last_topo_snapshot = self.neighbors.snapshot()
@@ -1144,7 +1177,6 @@ class MeshNetwork:
             if dead_rt: print("expired rt: {0}".format(dead_rt))
             if dead_nb:
                 self._set_mode(MODE_ACTIVE)
-                self._last_topo = now
                 self._last_mgmt_tx = now
                 self.send_topology_report()
             for nid in dead_topo:
@@ -1184,9 +1216,12 @@ class MeshNetwork:
             (prev.get("role", "?") != pkt.role if prev else False) or
             (abs(int(rssi) - int(prev.get("rssi", rssi))) > RSSI_CHANGE_THRESH if prev else False)
         )
-        wakes_controller = (pkt.role == "C" or pkt.src == CONTROLLER_ID)
-        should_orient = is_new or (wakes_controller and self._mode == MODE_QUIET)
+        # A controller that does not list this node has started again or cannot hear it.
+        forgotten = ((pkt.role == "C" or pkt.src == CONTROLLER_ID)
+                     and self.node_id not in pkt.neighbors)
+        should_orient = is_new or (forgotten and self._mode == MODE_QUIET)
         self.neighbors.update(pkt.src, rssi=rssi, snr=snr, role=pkt.role, now_s=now)
+        self._avoid.pop(pkt.src, None)  # it is there again
         # Direct neighbor = 1 hop away; install route immediately so WELCOME can reach them
         self.routes.update(pkt.src, pkt.src, 0, link_rssi=rssi, now_s=now)
         self.notify("MESH_NB:{0}|{1}|{2:.1f}|{3}".format(pkt.src, rssi, snr, pkt.role))
@@ -1210,9 +1245,8 @@ class MeshNetwork:
         # Piggyback topology: hello carries sender's neighbour RSSI list.
         # Feed into topology tracker — same data as a T: packet, zero extra airtime.
         if pkt.neighbors:
-            fake_seq = int(now * 10) & 0xFF
-            fake_topo = TopologyPacket(pkt.src, fake_seq, pkt.neighbors)
-            added, _ = self.topo_tracker.feed(fake_topo, now)
+            added, _ = self.topo_tracker.feed(
+                TopologyPacket(pkt.src, 0, pkt.neighbors, {pkt.src: pkt.role}), now, repeats=False)
             for nid in added:
                 self.notify("MESH_NODE_ADD:{0}".format(nid))
             for nid, val in sorted(pkt.neighbors.items()):
@@ -1240,6 +1274,7 @@ class MeshNetwork:
         rssi = self.radio.rssi(); snr = self.radio.snr()
         self._last_neighbor_seen = time.monotonic()
         self.neighbors.update(pkt.fwd, rssi=rssi, snr=snr, now_s=time.monotonic())
+        self._avoid.pop(pkt.fwd, None)
         improved = self.routes.update(pkt.orig, pkt.fwd, pkt.hops,
                                       link_rssi=rssi, now_s=time.monotonic())
         route = self.routes.get(pkt.orig) or {}
@@ -1271,8 +1306,9 @@ class MeshNetwork:
                 _NOT_CONFIRMED) and (
                 pkt.dst == self.node_id or (pkt.src, pkt.mid) in self._tried):
             self._confirm(pkt)
-        if self.data_cache.seen((pkt.src, pkt.mid)): return
-        self.data_cache.mark((pkt.src, pkt.mid))
+        key = _packet_key(pkt.src, pkt.mid, pkt.payload)
+        if self.data_cache.seen(key): return
+        self.data_cache.mark(key)
         rssi = self.radio.rssi(); snr = self.radio.snr()
         if pkt.next_hop and pkt.next_hop != pkt.dst and pkt.next_hop != 0:
             nh_str = "→N{0}→".format(pkt.next_hop)
@@ -1296,27 +1332,13 @@ class MeshNetwork:
                 self.notify("MESH_NB:{0}|{1}|{2:.1f}|{3}".format(pkt.src, rssi, snr, role))
                 print("RX WELCOME from N{0} role={1}".format(pkt.src, role))
             elif payload_str.startswith("TOPO:"):
-                cmd = payload_str[5:]
-                if cmd == "ON":
-                    _cfg['report_topo'] = True; print("TOPO: reporting ON")
-                elif cmd == "OFF":
-                    _cfg['report_topo'] = False; print("TOPO: reporting OFF")
-                elif cmd.startswith("INTERVAL:"):
-                    try:
-                        _cfg['topo_interval'] = int(cmd[9:])
-                        print("TOPO: interval={0}s".format(_cfg['topo_interval']))
-                    except ValueError:
-                        print("TOPO: bad interval")
+                self.set_topology_reports(payload_str[5:])
             elif payload_str.startswith("SF:"):
                 # FROZEN: SF7-only, ignore all SF commands
                 print("SF: frozen — dropping over-the-air SF command")
                 return
             elif payload_str.startswith("MODE:"):
-                val = payload_str[5:]
-                if val == "QUIET":   self._set_mode(MODE_QUIET)
-                elif val == "NORMAL": self._set_mode(MODE_NORMAL)
-                elif val == "ACTIVE": self._set_mode(MODE_ACTIVE)
-                else: print("MODE: bad value ({0})".format(val))
+                self.set_mode(payload_str[5:])
             elif payload_str.startswith("CMD:ROUTING:"):
                 try:
                     self.set_routing_mode(int(payload_str[12:]))
@@ -1328,6 +1350,8 @@ class MeshNetwork:
                     added, _ = self.topo_tracker.feed(tp, time.monotonic())
                     for nid in added:
                         self.notify("MESH_NODE_ADD:{0}".format(nid))
+                    for nid, role in tp.roles.items():
+                        self.notify("MESH_ROLE:{0}|{1}".format(nid, role))
                     edges = self.topo_tracker.edges()
                     # Compressed format: integer RSSI (sign kept), integer SNR.
                     # Fits BLE_NOTIFY_MAX_LEN (100 bytes) for up to ~5 nodes.
@@ -1435,6 +1459,10 @@ def _route_score(hops, rssi, rssi_per_hop=ROUTE_RSSI_PER_HOP):
     penalty = WEAK_LINK_PENALTY if LINK_MARGIN and rssi_clamped < WEAK_LINK_DBM else 0
     return int(hops) * int(rssi_per_hop) - rssi_clamped + penalty
 
+def _packet_key(src, mid, payload):
+    """Recognises a repeated packet. The number alone is not enough: after a restart a node uses it again."""
+    return (src, mid, hash(str(payload)))
+
 def _is_control_payload(payload):
     return str(payload).startswith(CONTROL_PREFIXES)
 
@@ -1517,15 +1545,19 @@ class TopologyTracker:
         self._graph = {}        # {node_id: {neighbor_id: rssi}}
         self._seen = {}         # {(src, seq): True} dedup
         self._known = set()     # set of all known node IDs
+        self.roles = {}         # {node_id: role}, also of nodes several hops away
         self._last_seen = {}    # {node_id: timestamp} for expiry
 
-    def feed(self, pkt, now_s):
-        """Process a TopologyPacket, return (added_nodes, removed_nodes)."""
-        if (pkt.src, pkt.seq) in self._seen:
-            return [], []
-        self._seen[(pkt.src, pkt.seq)] = True
-        if len(self._seen) > self.cache_size:
-            self._seen.pop(next(iter(self._seen)))
+    def feed(self, pkt, now_s, repeats=True):
+        """Process a TopologyPacket, return (added_nodes, removed_nodes).
+        `repeats`: other nodes repeat this packet, so it can arrive several times."""
+        if repeats:
+            if (pkt.src, pkt.seq) in self._seen:
+                return [], []
+            self._seen[(pkt.src, pkt.seq)] = True
+            if len(self._seen) > self.cache_size:
+                self._seen.pop(next(iter(self._seen)))
+        self.roles.update(pkt.roles)
 
         added = []
         old_neighbors = set(self._graph.get(pkt.src, {}).keys())

@@ -196,6 +196,52 @@ def test_text_from_the_radio_runs_no_script(dashboard):
     assert dashboard.evaluate("typeof attacked") == "undefined"
 
 
+def text_of_nodes(page):
+    return page.evaluate("Object.fromEntries([...document.querySelectorAll('g.mesh-node')].map(g => [g.__data__.id,"
+                         " g.querySelector('.node-sublabel').textContent]))")
+
+
+def test_roles_are_known_over_several_hops(dashboard):
+    if dashboard.port == "usb":
+        pytest.skip("over USB the roles of far nodes are not printed")
+    dashboard.click(".nav-btn:text('Mesh')")
+    dashboard.board.run(30)
+    texts = text_of_nodes(dashboard)
+    assert texts["1"] == "controller"
+    assert [texts[n].split(",")[0] for n in "234"] == ["relay", "relay", "endpoint"]
+
+
+def test_silent_node_stays_on_the_map(browser, address):
+    """A node in the QUIET mode sends every 30 s, and it was drawn as lost after 15 s."""
+    page = browser.new_page()
+    page.clock.install()
+    page.goto(address)
+    page.click(".nav-btn:text('Mesh')")
+    page.evaluate("""() => {
+        meshNodes.set(0, { id: 0, hops: 0, role: '?', x: 0, y: 0, lastSeen: Date.now() });
+        window.receive = text => handleControlData({ target: { value: new TextEncoder().encode(text) } });
+        receive('MESH_INFO:NODE_ID:1|SF:7|ROLE:C');
+        receive('MESH_MODE:1');
+        receive('MESH_NB:2|-90|8.0|R');
+        receive('MESH_ROLE:3|E');
+        receive('MESH_TOPO:1,2,-90,8;2,3,-95,6');
+    }""")
+    page.clock.run_for(90000)
+    assert text_of_nodes(page) == {"1": "controller", "2": "relay, 1 hop", "3": "endpoint, 2 hops"}
+    page.evaluate("receive('MESH_NB:2|-90|8.0|R')")
+    page.clock.run_for(60000)
+    texts = text_of_nodes(page)
+    assert (texts["2"], texts["3"][:10]) == ("relay, 1 hop", "silent for")
+    # A message is a sign of life, also if no report names a link of the node.
+    page.evaluate("receive('MESH_RX:3|1|7|5|-95|6.0|DEBUG:PING:1')")
+    page.clock.run_for(3000)
+    assert text_of_nodes(page)["3"].startswith("endpoint")
+    page.evaluate("receive('MESH_NODE_REMOVE:3')")
+    page.clock.run_for(3000)
+    assert text_of_nodes(page)["3"].startswith("endpoint")
+    page.close()
+
+
 def test_demo_drives_the_rover_over_several_hops(browser, address):
     """The firmware runs in the page itself, with Python from a public server."""
     page = browser.new_page()
@@ -214,13 +260,17 @@ def test_demo_drives_the_rover_over_several_hops(browser, address):
     page.wait_for_selector("#demoBar:not([hidden])", timeout=60000)
     page.click(".nav-btn:text('Rover')")
     page.wait_for_selector("#controlDstSelect option[value='6']", state="attached")
-    assert page.evaluate("meshNodes.get(6).hops") > 1
+    page.wait_for_function("meshNodes.get(6).hops > 1")
     page.click("[data-node='4']")
     page.select_option("#controlDstSelect", "6")
     before = page.evaluate("_ctlRoverY")
     page.fill("#fwdAmount", "100")
     page.click("button[onclick='sendFwd()']")
     page.wait_for_function("y => Math.abs(_ctlRoverY - y) === 100", arg=before, timeout=30000)
+    page.click(".nav-btn:text('Mesh')")
+    page.locator("#meshPaths li", has_text="PING").first.wait_for()
+    page.click("[data-node='4']")  # and on again
+    page.wait_for_function("!document.querySelector('g.mesh-node.silent')")
     page.click("text=End the demo")
     assert page.is_hidden("#demoBar")
     assert errors == []

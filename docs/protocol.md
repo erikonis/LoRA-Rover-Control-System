@@ -32,6 +32,10 @@ H:<src>:<role>:<sf>[:nid,rssi,snr;...]
 
 Broadcast once every 10 seconds (adaptive: 5 s in BOOT/ACTIVE, 30 s in QUIET). Not forwarded — one hop only.
 
+Each interval is shortened by a random part of up to 30 % (`BEACON_JITTER`), and the node listens before it sends. After a
+change of the mode, which many nodes make at once, the first beacon waits up to 3 s (`MODE_SPREAD_S`). Without this, the
+nodes sent at the same moments again and again and covered each other's beacons.
+
 Purpose: announce yourself to direct neighbors. Every node that hears a HELLO adds the sender to its neighbor table with the measured RSSI and SNR. The `role` field is the single-letter role code (C=controller, R=relay, E=endpoint). The `sf` field tells neighbors what spreading factor this node is using.
 
 Extended format piggybacks the sender's neighbor RSSI/SNR list after the SF field. This gives every hello receiver a mini topology snapshot at zero extra airtime cost, and feeds the `TopologyTracker`.
@@ -87,12 +91,14 @@ D:1:3:2:17:5:SERVO:90
 ### TOPOLOGY (`T`) — inside D payload
 
 ```
-T:<src>:<seq>:<nid1,rssi1,snr1>;<nid2,rssi2,snr2>;...
+T:<src>:<seq>:<nid1,rssi1,snr1,role1>;<nid2,rssi2,snr2,role2>;...
 ```
 
 Broadcast as a D packet payload, sent event-driven (on neighbor set change) with a max-interval fallback that depends on the adaptive mode (BOOT 30 s, ACTIVE 60 s, NORMAL 120 s, QUIET 300 s). Each node sends a snapshot of its current neighbor table. The controller aggregates incoming T: reports into a `TopologyTracker` graph of the full network, including links it cannot directly hear.
 
-T: packets always forward (bypass probabilistic relay) and bypass LBT/CAD to avoid silent suppression from false busy readings. Minimum gap between consecutive T: reports is 15 seconds (enforced by `TOPO_MIN_GAP_S`).
+T: packets always forward (bypass probabilistic relay) and bypass LBT/CAD to avoid silent suppression from false busy readings. Minimum gap between consecutive T: reports is 15 seconds (enforced by `TOPO_MIN_GAP_S`); a report that is due earlier waits.
+
+The role lets the controller know the role of nodes that it does not hear itself. Older firmware ignores it.
 
 Example — node 3 can hear nodes 1 and 4:
 ```
@@ -107,7 +113,7 @@ O:<src>:<dst>:<seq>:<dest1,hops1>;<dest2,hops2>;...
 
 Unicast D payload sent when a node detects a new neighbor via HELLO. Contains the sender's full route table (destinations and advertised hop counts). A freshly booted node that hears one peer gets the entire known topology in a single exchange, cutting convergence from ~30 s (one ROUTE_AD cycle) to under 5 s.
 
-Also sent when a node in QUIET mode hears a controller HELLO — this handles controller restarts without waiting for the next periodic topology report.
+Also sent when a node in QUIET mode hears a controller HELLO that does not list this node — this handles controller restarts without waiting for the next periodic topology report.
 
 ### WELCOME
 
@@ -170,7 +176,7 @@ The route table stores: destination → (next_hop, hop_count, link_rssi, last_se
 
 When the route table has no entry for a destination, `_next_hop_for()` falls back to BFS over the `TopologyTracker` graph (TOPO_ROUTE). This allows routing through topology reports even when no ROUTE_AD has been received for the destination.
 
-Routes expire after 90 seconds with no update, or immediately when the next_hop neighbor expires. Neighbors expire after 120 seconds with no HELLO. There's no explicit route-error packet, so a dead node takes up to 90 seconds to disappear from the table. RERR packets (flooded on forwarding failure) accelerate this: they notify the originator and kick the forwarder into ACTIVE mode for faster beaconing.
+A route that was not confirmed for 45 seconds (`ROUTE_STALE_S`) gives way to any fresh one. Routes expire after 90 seconds with no update, or immediately when the next_hop neighbor expires. Neighbors expire after 120 seconds with no HELLO. There's no explicit route-error packet, so a dead node takes up to 90 seconds to disappear from the table. RERR packets (flooded on forwarding failure) accelerate this: they notify the originator and kick the forwarder into ACTIVE mode for faster beaconing.
 
 ---
 
@@ -180,9 +186,9 @@ Routes expire after 90 seconds with no update, or immediately when the next_hop 
 
 When `dst ≠ 0` and `next_hop ≠ 0`, only the node matching `next_hop` forwards the packet. It looks up its own route table to find the next hop toward `dst`, substitutes that as the new `next_hop`, and re-transmits.
 
-#### Confirmation of each hop (optional)
+#### Confirmation of each hop
 
-With `HOP_CONFIRM = True` in `mesh_core.py`, the sender of a unicast packet waits until it hears the next node forward
+With `HOP_CONFIRM = True` in `mesh_core.py`, which is the default, the sender of a unicast packet waits until it hears the next node forward
 it. The last node has nothing to forward and answers with a fourth packet type:
 
 ```
@@ -190,11 +196,13 @@ A:<src>:<mid>
 ```
 
 `src` and `mid` are those of the confirmed packet. Without confirmation within 0.7 s the packet is repeated, up to
-three times, and then sent over another neighbour. A packet that comes back also goes to another neighbour. Older
-firmware ignores `A`. The option is off by default and was tested in the [simulation](../simulation/README.md),
-not on boards.
+three times, and then sent over another neighbour. The silent neighbour is not used for 30 s, unless it is heard again
+or is the only one. A packet that comes back also goes to another neighbour.
 
-`LINK_MARGIN = True` counts a link below −118 dBm as three additional hops.
+All boards of a network need the same setting: older firmware ignores `A` and does not send it, so a packet to such a
+board is repeated without need. This was tested in the [simulation](../simulation/README.md), not on boards.
+
+`LINK_MARGIN = True`, which is off by default, counts a link below −118 dBm as three additional hops.
 
 ### Flood
 
@@ -256,7 +264,8 @@ MESH_PING:<n>                                    ping response
 MESH_RX:<src>|<dst>|<mid>|<ttl>|<rssi>|<snr>|<payload>   incoming packet
 MESH_TX:<src>|<dst>|<nh>|<mid>|<ttl>|<payload>  outgoing packet
 MESH_ROUTE:<dest>|<next_hop>|<hops>              one route entry
-MESH_NB:<node>|<rssi>|<snr>                      one neighbor entry
+MESH_NB:<node>|<rssi>|<snr>|<role>               one neighbor entry
+MESH_ROLE:<node>|<role>                          role of a node, also several hops away
 MESH_ERR:LORA_FAIL                               radio error
 MESH_ERR:NO_ROUTE:<dst>                          no route to destination
 ```
@@ -274,7 +283,8 @@ BLE MTU is 100 bytes. Payloads over ~90 bytes will be truncated silently.
 | Topology report (T:) | Event-driven; max fallback 30 s (BOOT), 60 s (ACTIVE), 120 s (NORMAL), 300 s (QUIET) |
 | Neighbor table expiry | 120 s since last HELLO |
 | Route table expiry | 90 s since last ROUTE_AD, or immediate if next_hop neighbor expires |
-| Topology tracker expiry | 180 s since last mention |
+| Topology tracker expiry | 90 s since last mention |
+| Memory of seen packets | 60 s, at most 60 packets |
 | BOOT duration | 30 s, then transitions to ACTIVE |
 | Mode check interval | 10 s |
 | DTN retry interval | 3 s |

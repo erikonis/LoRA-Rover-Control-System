@@ -4,6 +4,7 @@
 A controller sends a command to an endpoint every three seconds, over seven relays. For each
 relay there is a run in which it is switched off, with the submitted firmware and with
 the improvements of this follow-up (`calm` in experiments.py). Nothing in the recording is edited.
+The stored recording was made with the firmware of commit ecf8566.
 """
 
 import json
