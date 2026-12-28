@@ -270,6 +270,9 @@ MESH_ERR:LORA_FAIL                               radio error
 MESH_ERR:NO_ROUTE:<dst>                          no route to destination
 ```
 
+The board keeps one command until it reads it, and a new one replaces it. The dashboard therefore leaves 0.3 s between two
+commands. Other programs that send commands over Bluetooth should do the same.
+
 BLE MTU is 100 bytes. Payloads over ~90 bytes will be truncated silently.
 
 ---

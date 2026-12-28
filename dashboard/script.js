@@ -106,12 +106,8 @@ function _startKeepalive() {
     // Send a null byte every 15s — nRF strips it (replace '\x00',''), cmd check skips empty string.
     // Prevents browser GATT idle-disconnect.
     _keepaliveTimer = setInterval(async () => {
-        if (!writeChar) return;
-        try {
-            const b = new Uint8Array([0]);
-            if (writeChar.properties.writeWithoutResponse) await writeChar.writeValueWithoutResponse(b);
-            else await writeChar.writeValue(b);
-        } catch (_) { /* disconnect event fires separately */ }
+        try { await _writeInTurn(new Uint8Array([0])); }
+        catch (_) { /* disconnect event fires separately */ }
     }, 15000);
 }
 
@@ -267,13 +263,28 @@ function onDisconnect() {
     }
 }
 
+// The board keeps only the last command that it has not read yet, and reads one in each pass of its loop. A pass takes
+// up to 0.3 s while it transmits, so a second command within this time would replace the first.
+const COMMAND_GAP_MS = 300;
+let _lastWrite = Promise.resolve();
+
+function _writeInTurn(data) {
+    const target = writeChar;
+    const write = _lastWrite.then(async () => {
+        if (!target || target !== writeChar) return false;  // disconnected while waiting
+        if (target.properties.writeWithoutResponse) await target.writeValueWithoutResponse(data);
+        else await target.writeValue(data);
+        return true;
+    });
+    const pause = () => new Promise(resolve => setTimeout(resolve, COMMAND_GAP_MS));
+    _lastWrite = write.then(sent => sent ? pause() : undefined, pause);
+    return write;
+}
+
 async function send(cmd) {
     if (!writeChar) return false;
-    const data = new TextEncoder().encode(cmd);
     try {
-        if (writeChar.properties.writeWithoutResponse) await writeChar.writeValueWithoutResponse(data);
-        else await writeChar.writeValue(data);
-        return true;
+        return await _writeInTurn(new TextEncoder().encode(cmd));
     } catch (e) {
         log('Tx Error: ' + e);
         return false;
@@ -1235,7 +1246,6 @@ function handleMeshInfo(data) {
     // Pull current topology snapshot from gateway
     setTimeout(async () => {
         await send('NEIGHBORS');
-        await new Promise(r => setTimeout(r, 150));
         await send('ROUTES');
     }, 200);
 }
