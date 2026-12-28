@@ -70,6 +70,7 @@ ROUTE_EXPIRE_S    = 90.0
 TOPOLOGY_EXPIRE_S = 90.0  # three beacons of a node in QUIET mode, which sends one every 30 s
 
 CACHE_SIZE    = 60
+UNREAD_MAX    = 8     # packets kept from the time in which the node was busy
 CACHE_AGE_S   = 60.0  # A node counts its packets from a new number after a restart. Its old numbers must be forgotten.
 ROUTE_STALE_S = 45.0  # a route that was not confirmed for this long gives way to any fresh one
 
@@ -575,10 +576,22 @@ class RadioAdapter:
     def __init__(self, hardware):
         self.hardware = hardware
         self.guard = None           # set by the mesh if the network has a key
+        self._unread = []           # [(packet, rssi, snr)], received while the node was busy
+        self._signal = (-999, 0.0)  # rssi and snr of the packet that is processed
+
+    def _keep_unread(self, radio):
+        """The chip forgets a received packet as soon as it sends or checks the channel."""
+        try:
+            result = radio.recv_poll() if hasattr(radio, "recv_poll") else None
+            if result and result[0] and len(self._unread) < UNREAD_MAX:
+                self._unread.append((result[0], radio.getRSSI(), radio.getSNR()))
+        except Exception as e:
+            print("radio rx err: {0}".format(e))
 
     def send(self, packet_bytes, use_lbt=False):
         radio = self.hardware.lora
         if radio is None: return False
+        self._keep_unread(radio)
         if self.guard is not None: packet_bytes = self.guard.seal(packet_bytes)
         try:
             if use_lbt and hasattr(radio, "send_lbt"):
@@ -618,17 +631,20 @@ class RadioAdapter:
         radio = self.hardware.lora
         if radio is None: return None
         try:
-            if hasattr(radio, "recv_poll"):
-                result = radio.recv_poll()
-                if result is None: return None
+            if self._unread:
+                raw, *self._signal = self._unread.pop(0)
             else:
-                result = radio.recv(timeout_en=True, timeout_ms=int(timeout_ms))
-            if not (result and isinstance(result, tuple) and result[0]):
+                if hasattr(radio, "recv_poll"):
+                    result = radio.recv_poll()
+                    if result is None: return None
+                else:
+                    result = radio.recv(timeout_en=True, timeout_ms=int(timeout_ms))
+                raw = result[0] if result and isinstance(result, tuple) else None
+                if raw: self._signal = (radio.getRSSI(), radio.getSNR())
                 if hasattr(radio, "recv_start"): radio.recv_start()
-                return None
-            if hasattr(radio, "recv_start"): radio.recv_start()
-            if self.guard is None: return result[0]
-            packet = self.guard.open(result[0])
+                if not raw: return None
+            if self.guard is None: return raw
+            packet = self.guard.open(raw)
             if packet is None: print("packet rejected")
             return packet
         except Exception as e:
@@ -638,13 +654,9 @@ class RadioAdapter:
             except Exception: pass
             return None
 
-    def rssi(self):
-        try: return self.hardware.lora.getRSSI()
-        except Exception: return -999
+    def rssi(self): return self._signal[0]
 
-    def snr(self):
-        try: return self.hardware.lora.getSNR()
-        except Exception: return 0.0
+    def snr(self): return self._signal[1]
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # MESH NETWORK (from software/network/mesh.py)

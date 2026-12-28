@@ -91,18 +91,18 @@ Nodes that were switched on disappeared from the map of the dashboard, and messa
 
 | Case | Measure | Before | After |
 |---|---|---|---|
-| Desk, 4 nodes | beacons lost at the controller | 36 % | 2 % |
-| | longest time without a beacon of a node | 190 s | 56 s |
-| Chain, 4 nodes | beacons lost | 19 % | 1 % |
-| Demo, 6 nodes | beacons lost | 44 % | 5 % |
+| Desk, 4 nodes | beacons lost at the controller | 36 % | 1 % |
+| | longest time without a beacon of a node | 190 s | 50 s |
+| Chain, 4 nodes | beacons lost | 19 % | 5 % |
+| Demo, 6 nodes | beacons lost | 44 % | 4 % |
 | | longest time without a beacon of a node | 260 s | 55 s |
-| Weak links, 5 nodes | beacons lost | 29 % | 3 % |
+| Weak links, 5 nodes | beacons lost | 29 % | 2 % |
 | | messages delivered | 93 % | 100 % |
 | Direct link breaks, a relay hears both | messages delivered in the next 4 minutes | 63 % | 100 % |
-| Node starts again | its next 12 messages delivered | 51 % | 99 % |
+| Node starts again | its next 12 messages delivered | 51 % | 100 % |
 | Commands to the rover | confirmed at the dashboard, one attempt for each | 96 % | 100 % |
 
-Six faults caused this:
+Seven faults caused this:
 
 1. **Beacons at the same moment.** The nodes changed their beacon mode in the same second and then sent at equal intervals, so
    the same beacons covered each other every time. The intervals are now partly random, and a node listens first.
@@ -115,6 +115,10 @@ Six faults caused this:
 5. **Short memory.** Reports of distant nodes expired after 30 s, the interval at which quiet nodes send them.
 6. **One confirmation for all.** The endpoint sent the last confirmation of a command to all nodes, which is neither confirmed
    nor repeated. It now goes to the sender of the command.
+7. **Received packets thrown away.** The radio chip forgets a packet when the node sends before reading it, for example after
+   the pause before a relay forwards something. This affected 5 % of all received packets with 5 nodes and 8 % with 20, among
+   them every ninth route advertisement. The firmware now reads the packet first. In 22 networks of 25 nodes, 93 % instead of
+   87 % of the messages arrived. In networks of 20 nodes there was no difference.
 
 ### Cost of the protection
 
