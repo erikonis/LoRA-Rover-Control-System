@@ -23,6 +23,33 @@
     --mono:        'JetBrains Mono', 'Courier New', monospace;
 }
 
+@media (prefers-color-scheme: dark) {
+    :root {
+        color-scheme: dark;
+        --bg:          #0D1117;
+        --surface:     #161B22;
+        --border:      #30363D;
+        --border-sub:  #21262D;
+        --text:        #E6EDF3;
+        --text-dim:    #9198A1;
+        --text-muted:  #7D8590;
+        --ok:          #2EA043;
+        --ok-bg:       #12261E;
+        --warn:        #D29922;
+        --warn-bg:     #272115;
+        --err:         #F85149;
+        --err-bg:      #25171C;
+        --accent:      #1F6FEB;
+    }
+    /* The colours of the map are set in the script. The names of the nodes and the colours of the links stay. */
+    #grid-dots circle { fill: var(--border); }
+    .mesh-rings circle { stroke: var(--border); }
+    .mesh-node-id { filter: brightness(1.6); }
+    .mesh-links text { stroke: var(--bg); }
+    .mesh-node .node-shape { stroke: var(--text); }
+    #controlMap { filter: invert(0.91) hue-rotate(180deg); }
+}
+
 /* ── reset ──────────────────────────────────────────────────────────────────── */
 *, *::before, *::after { box-sizing: border-box; }
 body {
@@ -70,7 +97,7 @@ body {
 .nav-btn:first-child { border-radius: var(--r) 0 0 var(--r); margin-left: 0; }
 .nav-btn:last-child  { border-radius: 0 var(--r) var(--r) 0; }
 .nav-btn:hover  { background: var(--bg); color: var(--text); z-index: 1; }
-.nav-btn.active { background: var(--text); color: #fff; border-color: var(--text); z-index: 2; }
+.nav-btn.active { background: var(--text); color: var(--surface); border-color: var(--text); z-index: 2; }
 
 /* ── layout ─────────────────────────────────────────────────────────────────── */
 .app-container { padding-top: 48px; height: 100vh; }
@@ -270,7 +297,7 @@ input:focus {
 .var-btn:first-child { border-radius: var(--r-sm) 0 0 var(--r-sm); margin-left: 0; }
 .var-btn:last-child  { border-radius: 0 var(--r-sm) var(--r-sm) 0; }
 .var-btn:hover  { background: var(--bg); color: var(--text); z-index: 1; }
-.var-btn.active { background: var(--text); color: #fff; border-color: var(--text); z-index: 2; }
+.var-btn.active { background: var(--text); color: var(--surface); border-color: var(--text); z-index: 2; }
 
 /* wifi credentials row */
 .wifi-cred-row { display: flex; gap: 6px; }
@@ -326,7 +353,7 @@ input:focus {
 }
 .msg.in  { background: var(--surface); align-self: flex-start; border-bottom-left-radius: var(--r-sm); }
 .msg.out {
-    background: var(--text); color: #fff;
+    background: var(--text); color: var(--surface);
     border-color: var(--text); align-self: flex-end;
     border-bottom-right-radius: var(--r-sm);
 }
@@ -336,7 +363,7 @@ input:focus {
 }
 .chat-input-area input { flex: 1; margin: 0; }
 .btn-send {
-    padding: 8px 16px; background: var(--text); color: #fff;
+    padding: 8px 16px; background: var(--text); color: var(--surface);
     border: 1px solid var(--text); border-radius: var(--r-sm);
     font-family: var(--font); font-size: 12px; font-weight: 700;
     cursor: pointer; flex-shrink: 0;
@@ -741,9 +768,9 @@ body.resizing-y {
 }
 .btn-primary.rover-send:disabled,
 .btn-danger.rover-send:disabled {
-    background: #D0D7DE !important;
-    border-color: #D0D7DE !important;
-    color: #8C959F !important;
+    background: var(--border) !important;
+    border-color: var(--border) !important;
+    color: var(--text-muted) !important;
 }
 
 /* grid map */
@@ -752,13 +779,13 @@ body.resizing-y {
 }
 .control-map-wrap {
     flex: 0 0 auto; position: relative; overflow: auto;
-    background: #FFFFFF; border-bottom: 1px solid var(--border);
+    background: var(--surface); border-bottom: 1px solid var(--border);
     display: flex; align-items: center; justify-content: center;
     min-height: 0; padding: 12px;
 }
 .control-map-wrap canvas {
     display: block; flex: 0 0 auto;
-    background: #FFFFFF;
+    background: var(--surface);
     border: 1px solid var(--border-sub);
     box-shadow: 0 2px 8px rgba(31, 35, 40, 0.06);
     cursor: crosshair; touch-action: none;
@@ -770,7 +797,7 @@ body.resizing-y {
 .map-overlay {
     position: absolute; top: 10px; left: 10px;
     font-size: 11px; color: var(--text-dim);
-    background: rgba(255, 255, 255, 0.92); padding: 4px 8px;
+    background: var(--surface); padding: 4px 8px;
     border: 1px solid var(--border-sub); border-radius: var(--r-sm);
     pointer-events: none;
 }
@@ -830,8 +857,8 @@ body.resizing-y {
 .waypoint-row.pending { border-color: var(--accent); }
 .waypoint-row.hover,
 .waypoint-row.dragging {
-    border-color: #BF8700;
-    background: #FFF8E5;
+    border-color: var(--warn);
+    background: var(--warn-bg);
 }
 .waypoint-row.dragging { transform: translateX(2px); }
 
