@@ -536,6 +536,14 @@ function linkQualityColor(rssi, snr) {
     if (reserve >= 6) return '#D29922';   // medium
     return '#CF222E';                     // weak
 }
+const darkScheme = matchMedia('(prefers-color-scheme: dark)');
+/** The colour of a link, darker or lighter so that small text can be read. */
+function linkTextColor(rssi, snr) {
+    const [light, dark] = {
+        '#1A7F37': ['#0D4A1E', '#56D364'], '#D29922': ['#8B5E00', '#E3B341'], '#CF222E': ['#8B0000', '#FF8A80'],
+    }[linkQualityColor(rssi, snr)];
+    return darkScheme.matches ? dark : light;
+}
 function roleColor(role) {
     switch (role) {
         case 'C': return '#0969DA';  // blue — controller
@@ -882,8 +890,7 @@ function meshD3Update() {
         .attr('display', d => d._live && Number.isFinite(d.rssi) ? null : 'none')
         .attr('fill', d => {
             if (d._fade > 0) return '#D0D7DE';
-            const c = linkQualityColor(d.rssi, d.snr);
-            return c === '#1A7F37' ? '#0D4A1E' : c === '#D29922' ? '#8B5E00' : '#8B0000';
+            return linkTextColor(d.rssi, d.snr);
         })
         .attr('opacity', d => Math.max(0, 1 - d._fade))
         .text(d => {
@@ -896,8 +903,7 @@ function meshD3Update() {
         .attr('fill', d => {
             if (d._fade > 0) return '#D0D7DE';
             if (d.snr == null) return 'transparent';
-            const c = linkQualityColor(d.rssi, d.snr);
-            return c === '#1A7F37' ? '#0D4A1E' : c === '#D29922' ? '#8B5E00' : '#8B0000';
+            return linkTextColor(d.rssi, d.snr);
         })
         .attr('opacity', d => Math.max(0, 1 - d._fade))
         .text(d => {
