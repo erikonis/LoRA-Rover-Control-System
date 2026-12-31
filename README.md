@@ -4,11 +4,11 @@
 
 A multi-hop LoRa mesh network for wireless command and telemetry. A browser dashboard connects over BLE to a gateway node, which relays commands across a network of LoRa radios. The endpoint node forwards commands to a browser-based rover simulator for visualization and testing.
 
-[Project page](https://erikonis.github.io/projects/lora-mesh/) with recorded runs of the simulated network.
+[Project page](https://ekadisa.com/projects/lora-mesh/) with recorded runs of the simulated network.
 
 ![Mesh tab of the dashboard with a controller, four relays, an endpoint and a message log](docs/dashboard.webp)
 
-*The dashboard with the network of its [demo](https://erikonis.github.io/LoRA-Rover-Control-System/dashboard/#demo), which runs the firmware of six nodes in the browser.*
+*The dashboard with the network of its [demo](https://ekadisa.com/LoRA-Rover-Control-System/dashboard/#demo), which runs the firmware of six nodes in the browser.*
 
 ```
 Browser ── BLE ── nRF52840 (gateway) ── LoRa ── ESP32 relay ── ESP32 endpoint ── Serial ── RobotSim
